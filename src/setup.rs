@@ -584,6 +584,15 @@ fn install_from(
                 sentencepiece_vocabulary(&fs::read(tokenizer)?, &model.join("tokens.txt"))?;
             fs::write(model.join("bpe.vocab"), vocabulary)?;
         }
+        if model_target.is_dir() {
+            for entry in fs::read_dir(&model_target)? {
+                let entry = entry?;
+                let staged = model.join(entry.file_name());
+                if entry.file_type()?.is_file() && !exists(&staged)? {
+                    fs::copy(entry.path(), staged)?;
+                }
+            }
+        }
     }
 
     let runtime_target = backend.join("parakeet");
@@ -758,28 +767,73 @@ mod tests {
         );
     }
 
+    fn write_archive(path: &Path, names: &[String]) {
+        let compressed = bzip2::write::BzEncoder::new(
+            File::create(path).unwrap(),
+            bzip2::Compression::default(),
+        );
+        let mut builder = tar::Builder::new(compressed);
+        for name in names {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o600);
+            header.set_cksum();
+            builder.append_data(&mut header, name, &b"x"[..]).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn model_reinstall_keeps_files_the_user_added() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        write_archive(
+            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+        );
+        let specification = ModelSpec {
+            bytes: 4,
+            ..model_spec("low-memory").unwrap()
+        };
+        write_archive(
+            &downloads.join(format!("{}.tar.bz2", specification.name)),
+            &specification
+                .files
+                .iter()
+                .map(|name| format!("model/{name}"))
+                .collect::<Vec<_>>(),
+        );
+        let model = root.path().join("models").join(specification.name);
+        fs::create_dir_all(&model).unwrap();
+        fs::write(model.join(specification.files[0]), b"").unwrap();
+        fs::write(model.join("session.cfg"), b"EnableCpuMemArena=0\n").unwrap();
+        let worker = root.path().join("shipped-worker");
+        build_probe_worker(&worker);
+        install_from(
+            root.path(),
+            &specification,
+            &worker,
+            |_, _, _| Ok(()),
+            &|_| {},
+        )
+        .unwrap();
+        assert!(model_installed(&model, &specification));
+        assert_eq!(
+            fs::read(model.join("session.cfg")).unwrap(),
+            b"EnableCpuMemArena=0\n"
+        );
+    }
+
     #[test]
     fn stale_runtime_reinstall_keeps_the_installed_model() {
         let root = tempfile::tempdir().unwrap();
         let downloads = root.path().join("downloads");
         fs::create_dir(&downloads).unwrap();
-        let compressed = bzip2::write::BzEncoder::new(
-            File::create(downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2"))).unwrap(),
-            bzip2::Compression::default(),
+        write_archive(
+            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
         );
-        let mut builder = tar::Builder::new(compressed);
-        let mut header = tar::Header::new_gnu();
-        header.set_size(1);
-        header.set_mode(0o600);
-        header.set_cksum();
-        builder
-            .append_data(
-                &mut header,
-                format!("{RUNTIME_NAME}/lib/libfixture.so"),
-                &b"x"[..],
-            )
-            .unwrap();
-        builder.into_inner().unwrap().finish().unwrap();
         let specification = ModelSpec {
             bytes: 4,
             ..model_spec("low-memory").unwrap()
