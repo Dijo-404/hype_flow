@@ -1,6 +1,7 @@
 use crate::{
     config::{Config, data_dir},
     process::run_command,
+    rebuild,
     vocabulary::sentencepiece_vocabulary,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -355,6 +356,19 @@ fn extract_model(archive: &Path, model: &Path, files: &[&str], expected_bytes: u
 
 // Extraction wrote these exact sizes from a verified archive, so matching sizes avoid rehashing it.
 fn model_installed(model: &Path, specification: &ModelSpec) -> bool {
+    let extra = if rebuilds_encoder(specification) {
+        rebuild::EXTRA_BYTES
+    } else {
+        0
+    };
+    model_has_bytes(model, specification, specification.bytes + extra)
+}
+
+fn rebuilds_encoder(specification: &ModelSpec) -> bool {
+    specification.name == MODEL_NAME && rebuild::supported()
+}
+
+fn model_has_bytes(model: &Path, specification: &ModelSpec, bytes: u64) -> bool {
     specification
         .files
         .iter()
@@ -365,7 +379,7 @@ fn model_installed(model: &Path, specification: &ModelSpec) -> bool {
                 .map(|info| info.len())
         })
         .sum::<Option<u64>>()
-        == Some(specification.bytes)
+        == Some(bytes)
         && (!specification.boosting
             || fs::metadata(model.join("bpe.vocab"))
                 .is_ok_and(|info| info.is_file() && info.len() > 0))
@@ -469,14 +483,19 @@ fn activate(stage: TempDir, targets: &[(PathBuf, PathBuf)]) -> Result<()> {
 }
 
 pub fn ensure_installed(values: &Config) -> Result<()> {
-    if assets_ready(values) {
+    let root = data_dir();
+    let spec = model_spec(&values.model_variant)?;
+    let managed = root.join("models").join(spec.name);
+    // An older managed install works, but its published encoder is slower.
+    let outdated = Path::new(&values.model) == managed
+        && rebuilds_encoder(&spec)
+        && model_has_bytes(&managed, &spec, spec.bytes);
+    if assets_ready(values) && !outdated {
         println!("Speech model already installed");
         return Ok(());
     }
-    let root = data_dir();
-    let spec = model_spec(&values.model_variant)?;
     ensure!(
-        Path::new(&values.model) == root.join("models").join(spec.name)
+        Path::new(&values.model) == managed
             && Path::new(&values.server) == root.join("backend/parakeet/recognizer"),
         "The configured speech model or worker uses a custom path. Repair it or choose a managed model in Hype Flow settings."
     );
@@ -540,8 +559,11 @@ fn install_from(
     let model_target = models.join(specification.name);
     // A stale worker or audio model alone must not unpack the speech model again.
     let reuse_model = model_installed(&model_target, specification);
+    // An intact published model only needs its encoder rebuilt.
+    let published =
+        !reuse_model && model_has_bytes(&model_target, specification, specification.bytes);
     let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
-    if !reuse_model {
+    if !reuse_model && !published {
         fetch(
             &format!(
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{}",
@@ -565,13 +587,24 @@ fn install_from(
     stage_worker(&runtime, shipped_worker)?;
     if !reuse_model {
         progress(&format!("Installing {}", specification.label));
-        extract_model(
-            &model_archive,
-            &model,
-            specification.files,
-            specification.bytes,
-        )?;
-        if specification.boosting {
+        if published {
+            fs::create_dir(&model)?;
+        } else {
+            extract_model(
+                &model_archive,
+                &model,
+                specification.files,
+                specification.bytes,
+            )?;
+        }
+        if rebuilds_encoder(specification) {
+            progress("Optimizing the speech model for this CPU");
+            let source = if published { &model_target } else { &model };
+            let rebuilt = model.join("encoder.rebuilt");
+            rebuild::encoder(&source.join(MODEL_FILES[0]), &rebuilt)?;
+            fs::rename(rebuilt, model.join(MODEL_FILES[0]))?;
+        }
+        if specification.boosting && !published {
             let tokenizer = downloads.join("parakeet-unified-tokenizer.model");
             fetch(
                 &format!(
