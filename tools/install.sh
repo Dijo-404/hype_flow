@@ -51,12 +51,13 @@ units=${XDG_DATA_HOME:-"$HOME/.local/share"}/systemd/user
 mkdir -p "$units"
 unit_stage=$(mktemp "$units/.HypeFlow.XXXXXX")
 trap 'rm -f "$unit_stage"' EXIT HUP INT TERM
-executable=$(printf '%s' "$prefix/bin/hype-flow" | sed 's/[\\"]/\\&/g; s/%/%%/g; s/\$/$$/g')
+executable=$(readlink -f -- "$prefix/bin/hype-flow" | sed 's/[\\"]/\\&/g; s/%/%%/g; s/\$/$$/g')
 cat >"$unit_stage" <<UNIT
 [Unit]
 Description=HypeFlow
 Documentation=https://github.com/Dijo-404/hype_flow
 PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
 StartLimitIntervalSec=60
 StartLimitBurst=3
 
@@ -67,6 +68,10 @@ Environment=HYPE_FLOW_SERVICE=1
 ExecStart="$executable" --background
 Restart=on-failure
 RestartSec=2
+# A config error or missing display exits with 1; trying again cannot help.
+RestartPreventExitStatus=1
+# The app reports a killed recognizer and reloads it.
+OOMPolicy=continue
 TimeoutStopSec=10
 # The app stops its own helpers. wl-copy must outlive it to keep the clipboard.
 KillMode=process

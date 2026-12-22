@@ -12,6 +12,10 @@ const UNIT: &str = "HypeFlow.service";
 /// Set by the unit, so the service itself does not try to start the service again.
 const INSIDE: &str = "HYPE_FLOW_SERVICE";
 
+pub fn inside() -> bool {
+    env::var_os(INSIDE).is_some()
+}
+
 fn unit_path() -> PathBuf {
     crate::config::data_dir()
         .with_file_name("systemd")
@@ -30,7 +34,7 @@ fn unit_runs(unit: &str, executable: &Path) -> bool {
 /// Start the service when it is not running. The caller then forwards its command to it.
 /// Without systemd or the unit, the caller becomes the app, as before.
 pub fn start() {
-    if env::var_os(INSIDE).is_some() {
+    if inside() {
         return;
     }
     let installed = env::current_exe().is_ok_and(|executable| {

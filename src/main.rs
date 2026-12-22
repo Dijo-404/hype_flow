@@ -24,7 +24,8 @@ fn main() -> gtk::glib::ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("Hype Flow could not start: {error:#}");
-            if gtk::init().is_ok() {
+            // The service only logs. Whoever started it reads the same config and shows the dialog.
+            if !hype_flow::service::inside() && gtk::init().is_ok() {
                 let dialog = gtk::AlertDialog::builder()
                     .message("Hype Flow could not start")
                     .detail(format!("{error:#}"))
