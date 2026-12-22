@@ -47,4 +47,32 @@ DESKTOP
 chmod 644 "$desktop_stage"
 mv -f "$desktop_stage" "$applications/dev.hype.Flow.desktop"
 trap - EXIT HUP INT TERM
+units=${XDG_DATA_HOME:-"$HOME/.local/share"}/systemd/user
+mkdir -p "$units"
+unit_stage=$(mktemp "$units/.HypeFlow.XXXXXX")
+trap 'rm -f "$unit_stage"' EXIT HUP INT TERM
+executable=$(printf '%s' "$prefix/bin/hype-flow" | sed 's/[\\"]/\\&/g; s/%/%%/g; s/\$/$$/g')
+cat >"$unit_stage" <<UNIT
+[Unit]
+Description=HypeFlow
+Documentation=https://github.com/Dijo-404/hype_flow
+PartOf=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=dbus
+BusName=dev.hype.Flow
+Environment=HYPE_FLOW_SERVICE=1
+ExecStart="$executable" --background
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+# The app stops its own helpers. wl-copy must outlive it to keep the clipboard.
+KillMode=process
+UNIT
+chmod 644 "$unit_stage"
+mv -f "$unit_stage" "$units/HypeFlow.service"
+trap - EXIT HUP INT TERM
+systemctl --user daemon-reload 2>/dev/null || true
 printf 'Installed %s\n' "$prefix/bin/hype-flow"

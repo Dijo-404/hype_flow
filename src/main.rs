@@ -16,6 +16,10 @@ fn main() -> gtk::glib::ExitCode {
             }
         };
     }
+    let help = std::env::args_os().any(|argument| argument == "--help" || argument == "-h");
+    if !help {
+        hype_flow::service::start();
+    }
     match hype_flow::config::Config::load().and_then(hype_flow::app::run) {
         Ok(code) => code,
         Err(error) => {
