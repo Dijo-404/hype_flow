@@ -50,7 +50,7 @@ vad_threshold = 0.3  # range 0.1–0.9
 vad_min_silence = 0.45  # seconds, range 0.1–2
 max_piece_seconds = 15  # range 5–60; bounded quiet-window cuts also apply without VAD
 cut_silence = true
-noise_suppression = false
+noise_suppression = false  # Raised word errors on noisy speech in every test so far
 
 # Closed pieces decode while recording. Audio leaves the capture buffer once
 # queued; cancellation stops inference and discards the pending pieces.
