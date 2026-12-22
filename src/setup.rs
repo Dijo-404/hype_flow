@@ -1,6 +1,7 @@
 use crate::{
     config::{Config, data_dir},
     process::run_command,
+    rebuild,
     vocabulary::sentencepiece_vocabulary,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -355,6 +356,26 @@ fn extract_model(archive: &Path, model: &Path, files: &[&str], expected_bytes: u
 
 // Extraction wrote these exact sizes from a verified archive, so matching sizes avoid rehashing it.
 fn model_installed(model: &Path, specification: &ModelSpec) -> bool {
+    let extra = if rebuilds_encoder(specification) {
+        rebuild::EXTRA_BYTES
+    } else {
+        0
+    };
+    model_has_bytes(model, specification, specification.bytes + extra)
+}
+
+/// The published encoder is slower with VNNI, and the rebuilt one is less accurate without it.
+fn wrong_encoder_for_cpu(model: &Path, specification: &ModelSpec, vnni: bool) -> bool {
+    let extra = if vnni { 0 } else { rebuild::EXTRA_BYTES };
+    specification.name == MODEL_NAME
+        && model_has_bytes(model, specification, specification.bytes + extra)
+}
+
+fn rebuilds_encoder(specification: &ModelSpec) -> bool {
+    specification.name == MODEL_NAME && rebuild::supported()
+}
+
+fn model_has_bytes(model: &Path, specification: &ModelSpec, bytes: u64) -> bool {
     specification
         .files
         .iter()
@@ -365,7 +386,7 @@ fn model_installed(model: &Path, specification: &ModelSpec) -> bool {
                 .map(|info| info.len())
         })
         .sum::<Option<u64>>()
-        == Some(specification.bytes)
+        == Some(bytes)
         && (!specification.boosting
             || fs::metadata(model.join("bpe.vocab"))
                 .is_ok_and(|info| info.is_file() && info.len() > 0))
@@ -469,15 +490,19 @@ fn activate(stage: TempDir, targets: &[(PathBuf, PathBuf)]) -> Result<()> {
 }
 
 pub fn ensure_installed(values: &Config) -> Result<()> {
-    if assets_ready(values) {
+    let root = data_dir();
+    let spec = model_spec(&values.model_variant)?;
+    let model = root.join("models").join(spec.name);
+    let managed = Path::new(&values.model) == model
+        && Path::new(&values.server) == root.join("backend/parakeet/recognizer");
+    if assets_ready(values)
+        && !(managed && wrong_encoder_for_cpu(&model, &spec, rebuild::supported()))
+    {
         println!("Speech model already installed");
         return Ok(());
     }
-    let root = data_dir();
-    let spec = model_spec(&values.model_variant)?;
     ensure!(
-        Path::new(&values.model) == root.join("models").join(spec.name)
-            && Path::new(&values.server) == root.join("backend/parakeet/recognizer"),
+        managed,
         "The configured speech model or worker uses a custom path. Repair it or choose a managed model in Hype Flow settings."
     );
     install_variant(&values.model_variant, |message| println!("{message}"))?;
@@ -540,8 +565,19 @@ fn install_from(
     let model_target = models.join(specification.name);
     // A stale worker or audio model alone must not unpack the speech model again.
     let reuse_model = model_installed(&model_target, specification);
+    let stage = Builder::new().prefix(".parakeet-").tempdir_in(root)?;
+    let rebuilt = stage.path().join("encoder.rebuilt");
+    let rebuild_from = |source: &Path| {
+        progress("Optimizing the speech model for this CPU");
+        rebuild::encoder(&source.join(MODEL_FILES[0]), &rebuilt)
+    };
+    // An intact published model needs no download. A damaged one falls back to the archive.
+    let published = !reuse_model
+        && rebuilds_encoder(specification)
+        && model_has_bytes(&model_target, specification, specification.bytes)
+        && rebuild_from(&model_target).is_ok();
     let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
-    if !reuse_model {
+    if !reuse_model && !published {
         fetch(
             &format!(
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{}",
@@ -557,7 +593,6 @@ fn install_from(
         fetch(url, &models.join(name), expected)?;
     }
 
-    let stage = Builder::new().prefix(".parakeet-").tempdir_in(root)?;
     let runtime = stage.path().join("runtime");
     let model = stage.path().join("model");
     progress("Installing speech runtime");
@@ -565,13 +600,26 @@ fn install_from(
     stage_worker(&runtime, shipped_worker)?;
     if !reuse_model {
         progress(&format!("Installing {}", specification.label));
-        extract_model(
-            &model_archive,
-            &model,
-            specification.files,
-            specification.bytes,
-        )?;
-        if specification.boosting {
+        if published {
+            fs::create_dir(&model)?;
+        } else {
+            extract_model(
+                &model_archive,
+                &model,
+                specification.files,
+                specification.bytes,
+            )?;
+        }
+        if rebuilds_encoder(specification) {
+            if !published {
+                if exists(&rebuilt)? {
+                    fs::remove_file(&rebuilt)?;
+                }
+                rebuild_from(&model)?;
+            }
+            fs::rename(&rebuilt, model.join(MODEL_FILES[0]))?;
+        }
+        if specification.boosting && !published {
             let tokenizer = downloads.join("parakeet-unified-tokenizer.model");
             fetch(
                 &format!(
@@ -588,7 +636,7 @@ fn install_from(
             for entry in fs::read_dir(&model_target)? {
                 let entry = entry?;
                 let staged = model.join(entry.file_name());
-                if entry.file_type()?.is_file() && !exists(&staged)? {
+                if entry.path().is_file() && !exists(&staged)? {
                     fs::copy(entry.path(), staged)?;
                 }
             }
@@ -615,6 +663,13 @@ fn install_from(
         return Err(io::Error::last_os_error()).context("Could not flush staged speech files");
     }
     activate(stage, &targets)?;
+    if published {
+        // The published encoder can be downloaded again, so do not keep a second copy.
+        let previous = models.join(format!("{}.previous", specification.name));
+        if !previous.is_symlink() {
+            let _ = fs::remove_file(previous.join(MODEL_FILES[0]));
+        }
+    }
     // The verified archive is fully extracted; keeping it would double the model's disk use.
     let _ = fs::remove_file(&model_archive);
     progress("Speech model ready");
@@ -823,6 +878,27 @@ mod tests {
             fs::read(model.join("session.cfg")).unwrap(),
             b"EnableCpuMemArena=0\n"
         );
+    }
+
+    #[test]
+    fn encoder_form_must_match_the_cpu() {
+        let root = tempfile::tempdir().unwrap();
+        let specification = ModelSpec {
+            bytes: 4,
+            boosting: false,
+            ..model_spec("unified").unwrap()
+        };
+        for name in MODEL_FILES {
+            fs::write(root.path().join(name), b"x").unwrap();
+        }
+        let wrong = |vnni| wrong_encoder_for_cpu(root.path(), &specification, vnni);
+        assert!(wrong(true) && !wrong(false));
+        let encoder = File::create(root.path().join(MODEL_FILES[0])).unwrap();
+        encoder.set_len(1 + rebuild::EXTRA_BYTES).unwrap();
+        assert!(!wrong(true) && wrong(false));
+        // A user's own encoder in the managed folder is never replaced.
+        encoder.set_len(9).unwrap();
+        assert!(!wrong(true) && !wrong(false));
     }
 
     #[test]

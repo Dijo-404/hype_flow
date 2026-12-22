@@ -496,7 +496,7 @@ impl Home {
             (
                 "noise_suppression",
                 "Suppress background noise",
-                "Cleans room noise before recognition. Adds processing time.",
+                "Not recommended. Made noisy speech less accurate in tests and adds processing time.",
                 &processing,
             ),
             (

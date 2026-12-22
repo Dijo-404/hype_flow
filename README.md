@@ -33,7 +33,7 @@ Hype Flow is a native Linux dictation app for niri. Press a shortcut, speak, and
 ### Features
 
 - **Dictate without leaving your app.** The recording capsule keeps focus on your text field. Click it to finish or right-click to cancel.
-- **Start at login with a light idle footprint.** The default model takes 663 MB on disk and about 1.2 GB of memory while loaded. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
+- **Start at login with a light idle footprint.** The default model takes about 664 MB on disk and about 1.2 GB of memory while loaded. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
 - **Keep your preferred spellings.** Add vocabulary and exact text corrections, filter filler words, and copy the original recognition result whenever you need it.
 - **Work with longer dictation.** Capture up to five minutes. Hype Flow prefers pauses when splitting audio and decodes completed pieces while you speak.
 - **Choose what stays on disk.** Audio stays in memory by default. Enable history or recovery to keep recent recordings for retry.
@@ -79,7 +79,7 @@ make install
 ~/.local/bin/hype-flow --setup
 ```
 
-Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Setup reuses a compatible model and preserves saved shortcuts. Use **Speech model → Install selected model** to refresh the managed worker or activate a different profile.
+Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Setup reuses a compatible model, optimizes an older copy without downloading it again, and preserves saved shortcuts. Use **Speech model → Install selected model** to refresh the managed worker or activate a different profile.
 
 ### Uninstalling
 
@@ -108,7 +108,7 @@ Settings, model downloads, backups, and recordings remain in the locations liste
 2. Speak when you hear the start sound.
 3. Press **Alt+Space** again to transcribe and paste. Press **Super+Ctrl+Escape** to cancel.
 
-Setup verifies the model and native runtime before activation. You can also set up the model in **Speech model → Install selected model** and add bindings in **Shortcuts → Configure niri**.
+Setup verifies the model and native runtime before activation. On CPUs with AVX-VNNI or AVX-512 VNNI, it also rebuilds the model's encoder locally for faster decoding. You can also set up the model in **Speech model → Install selected model** and add bindings in **Shortcuts → Configure niri**.
 
 ## Usage
 
@@ -216,7 +216,7 @@ The app sends PCM audio to the Rust worker through anonymous pipes. It decodes c
 .
 ├── src/       # Desktop app, dictation pipeline, and evaluator
 ├── worker/    # Rust inference worker and pinned native bindings
-├── assets/    # Embedded stylesheet, logo, and common-word list
+├── assets/    # Embedded stylesheet, logo, common-word list, and encoder recipe
 ├── tools/     # Installer, binding generator, and evaluation tools
 ├── tests/     # Rust and Python checks, fixtures, and desktop drivers
 ├── docs/      # Configuration, evaluation results, and provenance

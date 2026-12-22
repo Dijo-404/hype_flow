@@ -8,6 +8,7 @@ pub mod hook;
 mod itn;
 pub mod output;
 pub mod process;
+mod rebuild;
 pub mod recovery;
 mod restarts;
 pub mod segments;

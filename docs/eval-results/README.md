@@ -120,6 +120,21 @@ The [CTC preroll result](public/ctc/preroll.json) uses the same
 manifest and worker. It scored 8.06% Whisper WER at 256 ms p95 and 474 MB peak
 worker RSS after normalizing digital leading silence.
 
+The rebuilt Unified encoder (see [third-party.md](../third-party.md)) scored 1,740
+Whisper errors on the same 1,400 clips with gain on, against 1,782 for the
+[published encoder](public/gain.json): 6.11% and 6.26% micro WER. In an interleaved
+run of 14 clips with four threads on a Core Ultra 9 185H, the minimum of three decodes
+fell from 373 to 215 ms at p50 and from 798 to 409 ms at p95. Other programs were
+using the CPU, so only the ratio is meaningful.
+
+A noisy and quiet speech check mixed public clips with DEMAND room recordings. On 75
+clips the published encoder scored 8.73% with default settings. Noise suppression with
+gain off and the soft-speech retry on scored 11.81% (paired difference 1.4 to 5.1
+points, 95% interval). A replay of the live capture cuts on 43 pairs of quiet clips
+scored 11.32% with the fixed pause level alone and 8.33% when a pause must also be
+20 dB below the piece (paired difference 1.5 to 4.7 points). These are small synthetic
+samples, not recordings of people dictating in noise.
+
 With CTC installed, reproduce its configuration from the pinned Unified baseline:
 
 ```sh
