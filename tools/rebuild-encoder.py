@@ -83,13 +83,22 @@ def edit(published, float_path, target):
             put(weight_zero, signed(tensors[weight_zero]))
             turned, product = node.name + "/nlc", node.name + "/mm"
             nodes += [
-                helper.make_node("Transpose", [source], [turned], turned, perm=[0, 2, 1]),
                 helper.make_node(
-                    "MatMulInteger", [turned, weight, zero, weight_zero], [product], product
+                    "Transpose", [source], [turned], turned, perm=[0, 2, 1]
+                ),
+                helper.make_node(
+                    "MatMulInteger",
+                    [turned, weight, zero, weight_zero],
+                    [product],
+                    product,
                 ),
             ]
             node = helper.make_node(
-                "Transpose", [product], [node.output[0]], node.name + "/ncl", perm=[0, 2, 1]
+                "Transpose",
+                [product],
+                [node.output[0]],
+                node.name + "/ncl",
+                perm=[0, 2, 1],
             )
             pointwise += 1
         nodes.append(node)
@@ -150,7 +159,9 @@ def recipe(old_path, new_path):
                     break
                 length += step
             if position > done:
-                operations.append(struct.pack("<BI", 0, position - done) + data[done:position])
+                operations.append(
+                    struct.pack("<BI", 0, position - done) + data[done:position]
+                )
             operations.append(struct.pack("<BQI", 1, source, length))
             position += length
             done = position
