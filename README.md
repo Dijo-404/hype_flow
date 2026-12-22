@@ -58,7 +58,7 @@ cd hype_flow
 make install
 ```
 
-This installs the app, recognizer, and evaluator under `~/.local/bin` and adds **Hype Flow** to your launcher. On other distributions, install the equivalent dependencies from [Requirements](#requirements) before running `make install`.
+This installs the app, recognizer, and evaluator under `~/.local/bin`, adds **Hype Flow** to your launcher, and adds a `HypeFlow` systemd user service. On other distributions, install the equivalent dependencies from [Requirements](#requirements) before running `make install`.
 
 <details>
 <summary><b>Hype Niri installation</b></summary>
@@ -85,7 +85,7 @@ Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Set
 
 Quit Hype Flow. Remove the include for the managed `hype-flow.kdl` from your niri config, then remove that managed file. If you added bindings or autostart manually, remove those entries from the config where you added them.
 
-These commands remove the binaries, private library, and launcher from the default install prefix.
+These commands remove the binaries, private library, launcher, and systemd user service from the default install prefix.
 
 ```bash
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -93,6 +93,8 @@ rm -f ~/.local/bin/hype-flow ~/.local/bin/hype-flow-recognizer ~/.local/bin/hype
 rm -f ~/.local/share/hype-flow/lib/libgtk4-layer-shell.so.0
 rm -f "$data_home/applications/dev.hype.Flow.desktop"
 rm -f "$data_home/icons/hicolor/scalable/apps/dev.hype.Flow.svg"
+rm -f "$data_home/systemd/user/HypeFlow.service"
+systemctl --user daemon-reload
 ```
 
 Settings, model downloads, backups, and recordings remain in the locations listed under [Files it creates](#files-it-creates). Use **General → Delete saved recordings** before uninstalling if you want to clear retained audio.
@@ -122,6 +124,16 @@ Setup verifies the model and native runtime before activation. On CPUs with AVX-
 | `hype-flow --toggle`     | Start recording or finish the current recording.                                                    |
 | `hype-flow --cancel`     | Cancel recording or inference.                                                                      |
 | `hype-flow --help`       | Show the GApplication command-line options.                                                         |
+
+### Service
+
+Hype Flow runs as one systemd user service named `HypeFlow`. The app, microphone capture, recognizer, and clipboard helpers all run inside it. Opening the app or pressing a shortcut starts the service when needed. Without systemd, the app runs on its own.
+
+```bash
+systemctl --user status HypeFlow    # Show every running part and total memory.
+systemctl --user restart HypeFlow   # Apply settings edited by hand.
+journalctl --user -u HypeFlow       # Read the logs.
+```
 
 ### Keybindings
 

@@ -16,11 +16,16 @@ fn main() -> gtk::glib::ExitCode {
             }
         };
     }
+    let help = std::env::args_os().any(|argument| argument == "--help" || argument == "-h");
+    if !help {
+        hype_flow::service::start();
+    }
     match hype_flow::config::Config::load().and_then(hype_flow::app::run) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("Hype Flow could not start: {error:#}");
-            if gtk::init().is_ok() {
+            // The service only logs. Whoever started it reads the same config and shows the dialog.
+            if !hype_flow::service::inside() && gtk::init().is_ok() {
                 let dialog = gtk::AlertDialog::builder()
                     .message("Hype Flow could not start")
                     .detail(format!("{error:#}"))

@@ -12,6 +12,8 @@ mod rebuild;
 pub mod recovery;
 mod restarts;
 pub mod segments;
+#[cfg(feature = "desktop")]
+pub mod service;
 pub mod setup;
 pub mod shortcuts;
 mod text_diff;

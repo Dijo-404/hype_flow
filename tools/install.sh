@@ -47,4 +47,37 @@ DESKTOP
 chmod 644 "$desktop_stage"
 mv -f "$desktop_stage" "$applications/dev.hype.Flow.desktop"
 trap - EXIT HUP INT TERM
+units=${XDG_DATA_HOME:-"$HOME/.local/share"}/systemd/user
+mkdir -p "$units"
+unit_stage=$(mktemp "$units/.HypeFlow.XXXXXX")
+trap 'rm -f "$unit_stage"' EXIT HUP INT TERM
+executable=$(readlink -f -- "$prefix/bin/hype-flow" | sed 's/[\\"]/\\&/g; s/%/%%/g; s/\$/$$/g')
+cat >"$unit_stage" <<UNIT
+[Unit]
+Description=HypeFlow
+Documentation=https://github.com/Dijo-404/hype_flow
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=dbus
+BusName=dev.hype.Flow
+Environment=HYPE_FLOW_SERVICE=1
+ExecStart="$executable" --background
+Restart=on-failure
+RestartSec=2
+# A config error or missing display exits with 1; trying again cannot help.
+RestartPreventExitStatus=1
+# The app reports a killed recognizer and reloads it.
+OOMPolicy=continue
+TimeoutStopSec=10
+# The app stops its own helpers. wl-copy must outlive it to keep the clipboard.
+KillMode=process
+UNIT
+chmod 644 "$unit_stage"
+mv -f "$unit_stage" "$units/HypeFlow.service"
+trap - EXIT HUP INT TERM
+systemctl --user daemon-reload 2>/dev/null || true
 printf 'Installed %s\n' "$prefix/bin/hype-flow"
