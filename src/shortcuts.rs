@@ -199,7 +199,12 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
     let parent = config
         .parent()
         .context("Missing niri configuration directory")?;
-    let lock = fs::File::open(parent)?;
+    let lock = fs::File::open(parent).with_context(|| {
+        format!(
+            "The speech model is installed, but {} was not found. Bind `hype-flow --toggle` and `hype-flow --cancel` in your compositor instead",
+            parent.display()
+        )
+    })?;
     lock.lock()?;
     // Read saved shortcuts under the same lock so an older Configure request cannot overwrite a newer save.
     let saved;

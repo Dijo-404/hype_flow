@@ -226,6 +226,11 @@ struct FuzzyKey<'a> {
     sound: Option<[u8; 4]>,
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn is_common_word(word: &str) -> bool {
+    COMMON_WORDS.contains(word.to_lowercase().as_str())
+}
+
 fn fuzzy_keys(vocabulary: &[(String, String)]) -> Vec<FuzzyKey<'_>> {
     let mut keys = Vec::new();
     for (_, word) in vocabulary {
@@ -255,8 +260,12 @@ fn fuzzy_keys(vocabulary: &[(String, String)]) -> Vec<FuzzyKey<'_>> {
 
 fn consonants(value: &str) -> String {
     let mut result = String::new();
-    for letter in value.chars().filter(|letter| !"aeiouhw".contains(*letter)) {
-        if !result.ends_with(letter) {
+    let mut letters = value.chars().peekable();
+    while let Some(letter) = letters.next() {
+        // A soft c sounds like s, as in Vercel and Versal.
+        let soft = letter == 'c' && letters.peek().is_some_and(|next| "eiy".contains(*next));
+        let letter = if soft { 's' } else { letter };
+        if !"aeiouhw".contains(letter) && !result.ends_with(letter) {
             result.push(letter);
         }
     }

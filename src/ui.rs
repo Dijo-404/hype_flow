@@ -155,6 +155,66 @@ impl Drop for ShortcutCapture {
     }
 }
 
+/// Turns one misheard word into a correction rule. Save changes stores it.
+fn fix_word(group: &gtk::Box, rules: &gtk::TextBuffer) {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    body.add_css_class("panel-body");
+    let note = label("Add a correction for a word that came out wrong.", "muted");
+    body.append(&note);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let entry = |hint: &str| {
+        let entry = gtk::Entry::builder()
+            .placeholder_text(hint)
+            .hexpand(true)
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label(hint)]);
+        line.append(&entry);
+        entry
+    };
+    let heard = entry("What it typed");
+    let wanted = entry("What you said");
+    let add = gtk::Button::with_label("Add correction");
+    line.append(&add);
+    body.append(&line);
+    group.append(&body);
+    {
+        let add = add.clone();
+        wanted.connect_activate(move |_| add.emit_clicked());
+    }
+    let rules = rules.clone();
+    add.connect_clicked(move |_| {
+        let current = rules.text(&rules.start_iter(), &rules.end_iter(), false);
+        match add_correction(&current, &heard.text(), &wanted.text()) {
+            Ok(updated) => {
+                let word = heard.text();
+                let word = word.trim();
+                note.set_text(&if crate::cleanup::is_common_word(word) {
+                    format!("Added, but “{word}” is an everyday word and will always change. Choose Save changes to apply.")
+                } else {
+                    "Added. Choose Save changes to apply.".into()
+                });
+                rules.set_text(&updated);
+                heard.set_text("");
+                wanted.set_text("");
+            }
+            Err(error) => note.set_text(&format!("{error:#}")),
+        }
+    });
+}
+
+fn add_correction(rules: &str, heard: &str, wanted: &str) -> anyhow::Result<String> {
+    let (heard, wanted) = (heard.trim(), wanted.trim());
+    anyhow::ensure!(
+        !heard.is_empty() && !wanted.is_empty() && !heard.contains("=>"),
+        "Fill in both what it typed and what you said."
+    );
+    let rules = rules.trim_end();
+    let separator = if rules.is_empty() { "" } else { "\n" };
+    let updated = format!("{rules}{separator}{heard} => {wanted}");
+    crate::cleanup::corrections(&updated)?;
+    Ok(updated)
+}
+
 #[derive(Clone)]
 pub enum Control {
     Switch(gtk::Switch),
@@ -438,6 +498,7 @@ impl Home {
         }
         let processing = section(&pages[1], "Audio processing");
         let memory = section(&pages[1], "Memory");
+        let fixes = section(&pages[2], "Fix a word");
         let vocabulary = section(&pages[2], "Custom vocabulary");
         let near = section(&pages[2], "Near-miss correction");
         let corrections = section(&pages[3], "Auto-correction");
@@ -761,6 +822,11 @@ impl Home {
             controls.push((key.to_string(), Control::Text(editor.buffer())));
         }
         let transcript = section(&pages[0], "Last transcript");
+        if let Some((_, Control::Text(rules))) =
+            controls.iter().find(|(key, _)| key == "corrections")
+        {
+            fix_word(&fixes, rules);
+        }
         for (title, detail, button_label, name) in [
             (
                 "Cleaned transcript",
@@ -1673,6 +1739,17 @@ fn capsule(cr: &gtk::cairo::Context, x: f64, y: f64, width: f64, height: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_words_become_valid_unique_rules() {
+        let first = add_correction("", " kaikad ", "KiCad").unwrap();
+        assert_eq!(first, "kaikad => KiCad");
+        let second = add_correction(&format!("{first}\n"), "emcp", "MCP").unwrap();
+        assert_eq!(second, "kaikad => KiCad\nemcp => MCP");
+        for (heard, wanted) in [("", "x"), ("x", " "), ("a => b", "c"), ("Kaikad", "KiCad")] {
+            assert!(add_correction(&second, heard, wanted).is_err(), "{heard}");
+        }
+    }
 
     fn idle_pill() -> PillState {
         PillState {

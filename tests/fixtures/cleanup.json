@@ -95,6 +95,14 @@
     "output": "talk to Sinead"
   },
   {
+    "input": "deploy it on Versal",
+    "settings": {
+      "prompt": "Vercel",
+      "fuzzy_vocabulary": true
+    },
+    "output": "deploy it on Vercel"
+  },
+  {
     "input": "near the river",
     "settings": { "prompt": "ChargeBee, OpenAI, Sinead" },
     "output": "near the river"

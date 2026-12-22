@@ -125,6 +125,8 @@ Setup verifies the model and native runtime before activation. On CPUs with AVX-
 | `hype-flow --cancel`     | Cancel recording or inference.                                                                      |
 | `hype-flow --help`       | Show the GApplication command-line options.                                                         |
 
+While Hype Flow is running, `gapplication action dev.hype.Flow copy-last` copies the last transcript again. Use `copy-raw` for the original. Both can be bound to a key.
+
 ### Service
 
 Hype Flow runs as one systemd user service named `HypeFlow`. The app, microphone capture, recognizer, and clipboard helpers all run inside it. Opening the app or pressing a shortcut starts the service when needed. Without systemd, the app runs on its own.
@@ -150,7 +152,7 @@ When a compatible Hype Niri notch is running, it shows recording state and provi
 
 ### Examples
 
-**Correct the way a name is written.** In **Text cleanup**, add one literal correction per line. Matching ignores case and uses whole words or phrases.
+**Correct the way a name is written.** In **Vocabulary → Fix a word**, enter what it typed and what you said. To edit every rule, open **Text cleanup** and add one literal correction per line. Matching ignores case and uses whole words or phrases.
 
 ```text
 open ai => OpenAI
@@ -174,13 +176,13 @@ See the [annotated config](docs/config.toml) for all options and defaults and th
 
 ### Environment variables
 
-| Variable          | Effect                                                                                      |
-| :---------------- | :------------------------------------------------------------------------------------------ |
-| `XDG_CONFIG_HOME` | Settings base directory. Defaults to `~/.config`.                                           |
-| `XDG_DATA_HOME`   | Models, native runtime, and launcher assets. Defaults to `~/.local/share`.                  |
-| `XDG_STATE_HOME`  | Root for opt-in recording retention. Defaults to `~/.local/state`.                          |
-| `XDG_RUNTIME_DIR` | Required by the desktop app for private runtime files. Your session sets it.                |
-| `NIRI_CONFIG`     | Override which niri config setup and shortcut changes modify.                               |
+| Variable          | Effect                                                                       |
+| :---------------- | :--------------------------------------------------------------------------- |
+| `XDG_CONFIG_HOME` | Settings base directory. Defaults to `~/.config`.                            |
+| `XDG_DATA_HOME`   | Models, native runtime, and launcher assets. Defaults to `~/.local/share`.   |
+| `XDG_STATE_HOME`  | Root for opt-in recording retention. Defaults to `~/.local/state`.           |
+| `XDG_RUNTIME_DIR` | Required by the desktop app for private runtime files. Your session sets it. |
+| `NIRI_CONFIG`     | Override which niri config setup and shortcut changes modify.                |
 
 ### Files it creates
 
@@ -299,13 +301,13 @@ Open **Speech model** and select **Install selected model**. Setup reuses a veri
 
 ## Documentation
 
-| Guide                                                  | What's in it                                       |
-| :----------------------------------------------------- | :------------------------------------------------- |
-| [Configuration](docs/config.toml)                      | Settings and their defaults                        |
-| [niri integration](docs/niri.kdl)                      | Manual bindings and login startup                  |
-| [Evaluation](docs/eval-results/README.md)              | Reproduction steps, metrics, and benchmark results |
-| [Implementation status](docs/status.md)                | Verification evidence and open work                |
-| [Provenance](docs/third-party.md)                      | Models, runtimes, and third-party notices          |
+| Guide                                     | What's in it                                       |
+| :---------------------------------------- | :------------------------------------------------- |
+| [Configuration](docs/config.toml)         | Settings and their defaults                        |
+| [niri integration](docs/niri.kdl)         | Manual bindings and login startup                  |
+| [Evaluation](docs/eval-results/README.md) | Reproduction steps, metrics, and benchmark results |
+| [Implementation status](docs/status.md)   | Verification evidence and open work                |
+| [Provenance](docs/third-party.md)         | Models, runtimes, and third-party notices          |
 
 ## Contributing
 
@@ -313,7 +315,7 @@ Issues and pull requests are welcome. Include the app revision, niri version, an
 
 ## License
 
-Project-wide licensing is unspecified. The model, runtime, and reused components have their own terms and notices. [Third-party notices](docs/third-party.md)
+Hype Flow is available under the [MIT License](LICENSE). The model, runtime, and reused components have their own terms and notices. [Third-party notices](docs/third-party.md)
 
 ## Acknowledgements
 
