@@ -43,7 +43,13 @@ fn events(temp: &TempDir) -> UnixDatagram {
 
 fn event(events: &UnixDatagram) -> String {
     let mut buffer = [0; 4096];
-    let length = events.recv(&mut buffer).unwrap();
+    let length = loop {
+        // A read timeout disables SA_RESTART, so a child exiting in another test can interrupt this.
+        match events.recv(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => break result.unwrap(),
+        }
+    };
     String::from_utf8_lossy(&buffer[..length]).into_owned()
 }
 
