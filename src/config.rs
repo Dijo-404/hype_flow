@@ -26,7 +26,6 @@ pub fn config_dir() -> PathBuf {
 fn xdg_dir(variable: &str, home_relative: &str) -> PathBuf {
     env::var_os(variable)
         .map(PathBuf::from)
-        // The XDG spec says to ignore empty and relative values.
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| env::home_dir().unwrap_or_default().join(home_relative))
         .join("hype-flow")
@@ -86,6 +85,7 @@ pub struct Config {
     pub remove_repetitions: bool,
     pub fuzzy_vocabulary: bool,
     pub fuzzy_tolerance: f64,
+    pub learn_words: bool,
     pub sounds: bool,
     pub pause_media: bool,
     pub trailing_space: bool,
@@ -100,6 +100,7 @@ pub struct Config {
     pub spoken_commands: bool,
     pub remove_restarts: bool,
     pub format_numbers: bool,
+    pub fix_grammar: bool,
     pub capitalize_after_filler: bool,
     pub confidence_filtering: bool,
     pub confidence_threshold: f64,
@@ -150,6 +151,7 @@ impl Default for Config {
             remove_repetitions: false,
             fuzzy_vocabulary: false,
             fuzzy_tolerance: 0.18,
+            learn_words: true,
             sounds: true,
             pause_media: true,
             trailing_space: false,
@@ -164,6 +166,7 @@ impl Default for Config {
             spoken_commands: false,
             remove_restarts: false,
             format_numbers: false,
+            fix_grammar: false,
             capitalize_after_filler: false,
             confidence_filtering: false,
             confidence_threshold: -1.0,
@@ -179,7 +182,6 @@ impl Default for Config {
 
 impl Config {
     pub fn from_table(mut supplied: toml::Table) -> Result<Self> {
-        // Older configurations carry an unused gpu flag.
         supplied.remove("gpu");
         let variant = match supplied.get("model").and_then(toml::Value::as_str) {
             Some(model) => setup::variant_for_path(Path::new(model)),
@@ -187,7 +189,6 @@ impl Config {
                 .get("model_variant")
                 .and_then(toml::Value::as_str)
                 .unwrap_or_else(|| {
-                    // 80 features without a variant meant the earlier 110M CTC default.
                     if supplied
                         .get("feature_dim")
                         .and_then(toml::Value::as_integer)
@@ -222,7 +223,6 @@ impl Config {
         let mut values = match read_existing(&path)? {
             Some(text) => {
                 let mut supplied: toml::Table = toml::from_str(&text)?;
-                // Older configurations carry an unused gpu flag.
                 supplied.remove("gpu");
                 let defaults = toml::Table::try_from(Self::default())?;
                 let mut unknown: Vec<_> = supplied
@@ -390,7 +390,7 @@ fn read_existing(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn stage_settings(directory: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
+pub(crate) fn stage_settings(directory: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))?;
@@ -432,7 +432,6 @@ fn resolve_components(resolved: &mut PathBuf, path: &Path, active: &mut HashSet<
             }
             Component::Normal(name) => {
                 resolved.push(name);
-                // A model path may point through a symlink before the model itself exists.
                 if active.len() < 40
                     && let Ok(target) = fs::read_link(&*resolved)
                     && !active.contains(resolved)

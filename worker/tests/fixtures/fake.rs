@@ -114,7 +114,6 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
     let samples = &*p.cast::<Vec<f32>>();
     static RESULTS: AtomicUsize = AtomicUsize::new(0);
     let json = if mode("ctc-pause") {
-        // Sample 12,000 is between the two padded VAD ranges.
         assert_eq!(samples.len(), 19_200);
         assert_eq!(samples[12_000 - 800], 12_000.0 / 65536.0);
         "{\"text\":\"paused\",\"timestamps\":[0.7]}".to_owned()
@@ -122,7 +121,6 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
         if RESULTS.fetch_add(1, Relaxed) == 0 {
             "{\"text\":\"\"}".to_owned()
         } else {
-            // The retry decodes the whole input, not the VAD-trimmed audio again.
             assert_eq!(samples.len(), 20_000);
             "{\"text\":\"recovered\"}".to_owned()
         }
@@ -169,22 +167,21 @@ unsafe extern "C" fn SherpaOnnxCreateVoiceActivityDetector(
     assert_eq!(CStr::from_ptr(config.provider), c"cpu");
     assert_eq!(config.sample_rate, 16000);
     assert_eq!(config.num_threads, 1);
-    assert_eq!(silero.threshold, 0.3);
     assert_eq!(silero.min_silence_duration, 0.45);
     assert_eq!(silero.min_speech_duration, 0.06);
     assert_eq!(silero.window_size, 512);
-    // The piece limit (worker default 20 seconds) bounds speech and the VAD buffer.
     let piece = if mode("multi-piece") { 5.0 } else { 20.0 };
     assert_eq!(silero.max_speech_duration, piece);
     assert_eq!(buffer_seconds, piece + 5.0);
-    handle()
+    Box::into_raw(Box::new(silero.threshold)).cast()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn SherpaOnnxDestroyVoiceActivityDetector(
     p: *const SherpaOnnxVoiceActivityDetector,
 ) {
-    free_handle(p, "vad");
+    drop(Box::from_raw(p.cast_mut().cast::<f32>()));
+    eprintln!("drop vad");
 }
 
 #[unsafe(no_mangle)]
@@ -228,7 +225,6 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorFront(
     let (start, n) = if mode("ctc-pause") {
         if first { (8_000, 500) } else { (19_800, 100) }
     } else if mode("multi-piece") {
-        // The first padded range ends where a 0.1 s split window starts.
         if first { (16_000, 47_200) } else { (80_000, 40_000) }
     } else if first {
         (10_000, 500)
@@ -250,8 +246,9 @@ unsafe extern "C" fn SherpaOnnxDestroySpeechSegment(p: *const SherpaOnnxSpeechSe
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorReset(
-    _: *const SherpaOnnxVoiceActivityDetector,
+    p: *const SherpaOnnxVoiceActivityDetector,
 ) {
+    eprintln!("threshold {}", *p.cast::<f32>());
     WINDOWS.store(0, Relaxed);
     SEGMENTS.store(0, Relaxed);
 }

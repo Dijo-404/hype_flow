@@ -1,5 +1,4 @@
 #!/bin/sh
-# Optional maintenance step; normal builds use the checked-in pinned bindings.
 set -eu
 project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 header=${1:?'Pass the sherpa-onnx 1.13.8 c-api.h path'}

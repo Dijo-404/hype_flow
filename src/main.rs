@@ -1,5 +1,4 @@
 fn main() -> gtk::glib::ExitCode {
-    // Every runtime file starts private, including diagnostics created by children.
     unsafe {
         libc::umask(0o077);
     }
@@ -24,7 +23,6 @@ fn main() -> gtk::glib::ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("Hype Flow could not start: {error:#}");
-            // The service only logs. Whoever started it reads the same config and shows the dialog.
             if !hype_flow::service::inside() && gtk::init().is_ok() {
                 let dialog = gtk::AlertDialog::builder()
                     .message("Hype Flow could not start")

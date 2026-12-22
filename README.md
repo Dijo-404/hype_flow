@@ -33,7 +33,7 @@ Hype Flow is a native Linux dictation app for niri. Press a shortcut, speak, and
 ### Features
 
 - **Dictate without leaving your app.** The recording capsule keeps focus on your text field. Click it to finish or right-click to cancel.
-- **Start at login with a light idle footprint.** The default model takes about 664 MB on disk and about 1.2 GB of memory while loaded. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
+- **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the default model takes about 379 MB on disk and about 600 MB of memory while loaded. On other CPUs it takes about 664 MB and 1.2 GB. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
 - **Keep your preferred spellings.** Add vocabulary and exact text corrections, filter filler words, and copy the original recognition result whenever you need it.
 - **Work with longer dictation.** Capture up to five minutes. Hype Flow prefers pauses when splitting audio and decodes completed pieces while you speak.
 - **Choose what stays on disk.** Audio stays in memory by default. Enable history or recovery to keep recent recordings for retry.
@@ -79,7 +79,7 @@ make install
 ~/.local/bin/hype-flow --setup
 ```
 
-Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Setup reuses a compatible model, optimizes an older copy without downloading it again, and preserves saved shortcuts. Use **Speech model → Install selected model** to refresh the managed worker or activate a different profile.
+Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Setup reuses a compatible model, optimizes an older copy without downloading it again, and preserves saved shortcuts. Use **Advanced → Repair the speech model** to refresh the managed worker, or pick a different model under **Speech model**.
 
 ### Uninstalling
 
@@ -97,7 +97,7 @@ rm -f "$data_home/systemd/user/HypeFlow.service"
 systemctl --user daemon-reload
 ```
 
-Settings, model downloads, backups, and recordings remain in the locations listed under [Files it creates](#files-it-creates). Use **General → Delete saved recordings** before uninstalling if you want to clear retained audio.
+Settings, model downloads, backups, and recordings remain in the locations listed under [Files it creates](#files-it-creates). Use **General → Saved recordings → Delete…** before uninstalling if you want to clear retained audio.
 
 ## Quick start
 
@@ -110,7 +110,7 @@ Settings, model downloads, backups, and recordings remain in the locations liste
 2. Speak when you hear the start sound.
 3. Press **Alt+Space** again to transcribe and paste. Press **Super+Ctrl+Escape** to cancel.
 
-Setup verifies the model and native runtime before activation. On CPUs with AVX-VNNI or AVX-512 VNNI, it also rebuilds the model's encoder locally for faster decoding. You can also set up the model in **Speech model → Install selected model** and add bindings in **Shortcuts → Configure niri**.
+Setup verifies the model and native runtime before activation. On CPUs with AVX-VNNI or AVX-512 VNNI, it also rebuilds the model's encoder locally with 4-bit weights, which halves its memory but makes decoding about 1.5 times slower. Running `--setup` again upgrades an older install without a download. You can also download the model under **Speech model** and add bindings with **Shortcuts → Set up niri**.
 
 ## Usage
 
@@ -146,25 +146,29 @@ journalctl --user -u HypeFlow       # Read the logs.
 | **Ctrl+W**            | Close settings and keep dictation running. |
 | **Ctrl+Q**            | Quit Hype Flow.                            |
 
-To change a shortcut, click **Dictate** or **Cancel** under **Shortcuts**, press the new combination, and choose **Save changes**. Hype Flow validates the niri config, rejects conflicting bindings, and backs up the affected files. **Hold** mode requires a niri build that supports native press and release bindings.
+To change a shortcut, click **Dictate** or **Cancel** under **Shortcuts**, press the new combination, and choose **Save changes**. Hype Flow validates the niri config, rejects conflicting bindings, and backs up the affected files. **Hold while speaking** requires a niri build that supports native press and release bindings.
 
 When a compatible Hype Niri notch is running, it shows recording state and provides dictate, cancel, copy-last, and settings controls. The built-in capsule is available on other niri setups.
 
 ### Examples
 
-**Correct the way a name is written.** In **Vocabulary → Fix a word**, enter what it typed and what you said. To edit every rule, open **Text cleanup** and add one literal correction per line. Matching ignores case and uses whole words or phrases.
+**Correct the way a name is written.** In **Vocabulary → Fix a word**, enter what it typed and what you said. To edit every rule, open **Advanced → Corrections** and add one literal correction per line. Matching ignores case and uses whole words or phrases.
 
 ```text
 open ai => OpenAI
 ```
 
-Choose **Copy original** under **General** to recover text before cleanup. Default filler filtering removes `um`, `uh`, `erm`, `umm`, and `uhh`. Near-miss corrections, spoken commands, number formatting, and repeated-word removal are available as opt-in controls.
+**Let it learn from your corrections.** Correct a misheard name in the text you dictated, then copy the corrected text. Your next dictation notices the change. After three such corrections, Hype Flow makes the replacement itself. A single word on the built-in lists of English words and common names is never replaced. To undo a replacement, change the word back in the pasted text and copy it. Learning needs **Paste after dictation**. See, remove, or switch off learned words in **Vocabulary → Learned words**.
 
-**Switch speech models.** In **Speech model**, choose **110M TDT** or **110M CTC** for lower memory and latency, save, and select **Install selected model**. Your active model remains in use until installation succeeds. Unified also supports optional native vocabulary boosting.
+Copy **Last dictation, as first heard** under **General** to recover text before cleanup. Default filler filtering removes `um`, `uh`, `erm`, `umm`, and `uhh`. Similar-word fixes, spoken punctuation, number formatting, and repeated-word removal are available as opt-in controls.
+
+**Fix small grammar mistakes.** Turn this on under **Text cleanup** to correct agreement, verb forms, and a/an, such as “He go” to “He goes”. It downloads a 109 MB model once, runs on this computer, and uses about 120 MB more memory while loaded. It never adds or removes words, and it leaves names, numbers, quotes, links, and your own words alone. A long dictation is left as it is when checking it would take more than 150 ms, so pasting stays fast. A short dictation right after the speech model loads can also stay unchanged, because the grammar model takes about a second longer to load.
+
+**Switch speech models.** In **Speech model**, choose **Low memory** (110M TDT) or **Fastest** (110M CTC) for lower memory and latency, then select **Download**. Dictation pauses until the new model is ready. If installation fails, your active model stays in use. **Most accurate** (Unified) also supports optional native vocabulary boosting under **Advanced → Listen for my words**.
 
 ## Configuration
 
-Settings live at `~/.config/hype-flow/config.toml` by default. Every key is optional. Use the settings window for common options, including microphone selection, paste behavior, start and stop sounds, and **Keep microphone ready**. That last option keeps the microphone open for 30 seconds after a dictation and can include audio from up to half a second before the next shortcut.
+Settings live at `~/.config/hype-flow/config.toml` by default. Every key is optional. Use the settings window for common options, including microphone selection, paste behavior, and start and stop sounds. Rare and experimental ones are under **Advanced**, including **Keep the microphone on for 30 seconds**. That last option keeps the microphone open for 30 seconds after a dictation and can include audio from up to half a second before the next shortcut.
 
 ```toml
 model_variant = "unified"
@@ -186,20 +190,22 @@ See the [annotated config](docs/config.toml) for all options and defaults and th
 
 ### Files it creates
 
-| Path                              | Contents                                                                                                    |
-| :-------------------------------- | :---------------------------------------------------------------------------------------------------------- |
-| `~/.config/hype-flow/config.toml` | Preferences. Model activation saves the previous config as `config.toml.previous`.                          |
-| `~/.config/niri/hype-flow.kdl`    | Managed bindings and autostart. Setup adds an include and saves timestamped backups beside the niri config. |
-| `~/.local/share/hype-flow/`       | Speech models, inference runtime, and setup cache.                                                          |
-| `$XDG_RUNTIME_DIR/hype-flow/`     | Latest original and cleaned transcripts and `backend.log`.                                                  |
-| `~/.local/state/hype-flow/`       | Opt-in recovery and history audio. Each collection keeps its latest 20 recordings.                          |
+| Path                                    | Contents                                                                                                    |
+| :-------------------------------------- | :---------------------------------------------------------------------------------------------------------- |
+| `~/.config/hype-flow/config.toml`       | Preferences. Model activation saves the previous config as `config.toml.previous`.                          |
+| `~/.config/niri/hype-flow.kdl`          | Managed bindings and autostart. Setup adds an include and saves timestamped backups beside the niri config. |
+| `~/.local/share/hype-flow/`             | Speech models, inference runtime, and setup cache.                                                          |
+| `~/.local/share/hype-flow/learned.json` | Learned words, misheard forms, correction counts, last day used, and removed words.                         |
+| `$XDG_RUNTIME_DIR/hype-flow/`           | Latest original and cleaned transcripts and `backend.log`.                                                  |
+| `~/.local/state/hype-flow/`             | Opt-in recovery and history audio. Each collection keeps its latest 20 recordings.                          |
 
 ## Privacy and safety
 
 - Setup downloads and checksum-verifies the selected speech assets. Recognition runs locally. The worker uses a bubblewrap network namespace when available. Check `$XDG_RUNTIME_DIR/hype-flow/backend.log` for its sandbox status.
 - The latest transcripts are stored in mode-0600 runtime files until app exit or replacement. The notch receives recording state and microphone levels over session D-Bus. Transcript text stays with Hype Flow.
 - Hype Flow marks clipboard writes as sensitive. Clipboard managers may retain copied text. After automatic paste, Hype Flow restores the previous clipboard and, for supported editors, the primary selection unless they changed. Copy-only delivery leaves the transcript on the clipboard.
-- **Retry last failed** and **Retry recent recording** copy the result for review. Switch off both retention options to stop saving audio. Use **Delete saved recordings** to remove existing recordings.
+- When you paste a dictation, Hype Flow compares the text you had copied with your last five dictations, which it keeps in memory for this. It saves the misheard word, your correction, a count, and the last day it was used, on this computer, even after one correction. Removed words stay on a blocked list until **Forget all**. It skips text marked as a password. Turn this off under **Vocabulary → Learned words**.
+- Retrying a failed or saved recording under **General → Recent dictations** copies the result for review. Switch off both options under **Advanced → Saved recordings** to stop saving audio. Use **General → Saved recordings → Delete…** to remove existing recordings.
 - An optional executable at `~/.config/hype-flow/transcript-hook` receives cleaned text on standard input. Its output replaces the paste text. The file must belong to you and be writable only by you. A failure or 30-second timeout falls back to the cleaned text.
 
 ## How it works
@@ -230,7 +236,7 @@ The app sends PCM audio to the Rust worker through anonymous pipes. It decodes c
 .
 ├── src/       # Desktop app, dictation pipeline, and evaluator
 ├── worker/    # Rust inference worker and pinned native bindings
-├── assets/    # Embedded stylesheet, logo, common-word list, and encoder recipe
+├── assets/    # Embedded stylesheet, logo, word lists, and encoder recipe
 ├── tools/     # Installer, binding generator, and evaluation tools
 ├── tests/     # Rust and Python checks, fixtures, and desktop drivers
 ├── docs/      # Configuration, evaluation results, and provenance
@@ -279,7 +285,7 @@ Set `"window.customMenuBarAltFocus": false` in VS Code. Releasing Alt can otherw
 
 <br />
 
-Confirm that the niri config exists and that the shortcuts are free. If the error refers to native press and release bindings, select **Toggle** mode. If you manage your config by hand, use the [niri snippet](docs/niri.kdl).
+Confirm that the niri config exists and that the shortcuts are free. If the error refers to native press and release bindings, set **How Dictate works** to **Press to start and stop**. If you manage your config by hand, use the [niri snippet](docs/niri.kdl).
 
 </details>
 
@@ -288,7 +294,7 @@ Confirm that the niri config exists and that the shortcuts are free. If the erro
 
 <br />
 
-Open **Speech model** and select **Install selected model**. Setup reuses a verified archive when it can. For a model or worker configured at a custom path, repair it in place or switch to a managed profile.
+Open **Speech model** and select **Update** or **Download**. If dictation still fails, use **Advanced → Repair the speech model**. Setup reuses a verified archive when it can. For a model or worker configured at a custom path, repair it in place or switch to a managed profile.
 
 </details>
 

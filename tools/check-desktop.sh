@@ -1,5 +1,4 @@
 #!/bin/sh
-# Run only in an isolated D-Bus session and a controlled Wayland compositor.
 set -eu
 project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project"

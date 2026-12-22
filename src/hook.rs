@@ -7,11 +7,7 @@ pub fn hook_path() -> PathBuf {
     config_dir().join("transcript-hook")
 }
 
-pub fn run_hook(text: &str) -> (String, Option<String>) {
-    run_hook_until(text, || false)
-}
-
-pub fn run_hook_until(text: &str, cancelled: impl Fn() -> bool) -> (String, Option<String>) {
+pub fn run_hook(text: &str, cancelled: impl Fn() -> bool) -> (String, Option<String>) {
     let fallback = |note: String| (text.to_owned(), Some(note));
     if cancelled() {
         return fallback("transcript hook cancelled".to_owned());

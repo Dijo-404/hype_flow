@@ -1,8 +1,10 @@
 use crate::config::Config;
+use crate::grammar;
+use crate::learned::Learned;
 use crate::process::{CHILD_GRACE, ChildGroup, nonblocking, run_command_until, wait_for_io};
 use crate::segments::{ctc_preroll, split_at_pauses_with_limit};
-use crate::setup::{model_files, variant_for_path};
-use crate::vocabulary::hotwords;
+use crate::setup::{grammar_dir, grammar_ready, model_files, provider, variant_for_path};
+use crate::vocabulary::{hotwords, terms};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::env;
@@ -23,6 +25,9 @@ pub(crate) const PCM_LIMIT: usize = RATE * MAX_SECONDS * 2;
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const DECODE_TIMEOUT: Duration = Duration::from_secs(600);
+const GRAMMAR_TIMEOUT: Duration = Duration::from_millis(150);
+const GRAMMAR_LIMIT: usize = 16 * 1024;
+const TEXT_REQUEST: u32 = 1 << 31;
 static SANDBOX_WORKS: AtomicBool = AtomicBool::new(false);
 
 fn bubblewrap(reads: &[&Path]) -> Command {
@@ -43,14 +48,12 @@ fn bubblewrap(reads: &[&Path]) -> Command {
         "--tmpfs",
         "/run",
     ]);
-    // Path sockets such as the session bus still connect across a network namespace.
     let shared = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute() && path.is_dir());
     if let Some(shared) = &shared {
         command.arg("--tmpfs").arg(shared);
     }
-    // Later mounts win: re-expose what the recognizer reads, never a hidden root itself.
     let hidden = [Path::new("/tmp"), Path::new("/run")];
     for path in reads {
         if !hidden
@@ -113,7 +116,6 @@ pub(crate) fn pcm_from_wav(reader: impl Read) -> Result<Vec<u8>> {
     Ok(pcm)
 }
 
-/// A recognized word with conservative minimum token confidence.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct WordConfidence {
     pub text: String,
@@ -148,7 +150,6 @@ impl Transcription {
 }
 
 fn anomaly_score(words: &[WordConfidence]) -> f64 {
-    // faster-whisper's word probability/duration anomaly heuristic; opt-in only.
     words
         .iter()
         .take(8)
@@ -198,7 +199,6 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
                         && *duration >= 0.0
                         && offset + duration <= audio_seconds + 0.1
                 });
-            // Older workers omit per-piece duration; never invent a confidence range.
             let Some(duration) = duration else {
                 continue;
             };
@@ -234,7 +234,6 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
             };
             let Some(log_probability) = probabilities[index]
                 .as_f64()
-                // Vocabulary boosting adds up to 3.0 to the reported value.
                 .filter(|p| p.is_finite() && *p <= 3.0)
                 .map(|p| p.min(0.0))
             else {
@@ -300,13 +299,25 @@ struct Worker {
     stdin: ChildStdin,
     stdout: ChildStdout,
     _hotwords: Option<NamedTempFile>,
+    boosted: Vec<String>,
     epoch: u64,
+    grammar: bool,
+    edits_pending: bool,
 }
 
 impl Worker {
     fn response(&mut self, deadline: Instant, cancelled: &impl Fn() -> bool) -> Result<Value> {
         let mut header = [0; 4];
         self.read(&mut header, deadline, cancelled)?;
+        self.body(header, deadline, cancelled)
+    }
+
+    fn body(
+        &mut self,
+        header: [u8; 4],
+        deadline: Instant,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Value> {
         let size = u32::from_le_bytes(header) as usize;
         ensure!(
             (1..=RESPONSE_LIMIT).contains(&size),
@@ -318,6 +329,29 @@ impl Worker {
             serde_json::from_slice(&body).context("Invalid speech backend response")?;
         ensure!(response.is_object(), "Invalid speech backend response");
         Ok(response)
+    }
+
+    fn edits(&mut self, deadline: Instant, cancelled: &impl Fn() -> bool) -> Result<Value> {
+        let mut header = [0; 4];
+        self.read(&mut header, deadline, cancelled)?;
+        self.edits_pending = false;
+        self.body(header, Instant::now() + CHILD_GRACE, cancelled)
+    }
+
+    fn propose_edits(
+        &mut self,
+        text: &str,
+        deadline: Instant,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Value> {
+        if self.edits_pending {
+            self.edits(deadline, cancelled)?;
+        }
+        let header = (text.len() as u32 | TEXT_REQUEST).to_le_bytes();
+        let request = [&header, text.as_bytes()].concat();
+        self.write(&request, Instant::now() + CHILD_GRACE, cancelled)?;
+        self.edits_pending = true;
+        self.edits(deadline, cancelled)
     }
 
     fn read(
@@ -373,6 +407,7 @@ impl Drop for Worker {
 
 pub struct Engine {
     config: Config,
+    learned: Option<Arc<Learned>>,
     runtime: PathBuf,
     worker: Mutex<Option<Worker>>,
     // Even epochs allow I/O. Incrementing twice across stop/prepare keeps old I/O cancelled.
@@ -383,10 +418,30 @@ impl Engine {
     pub fn new(config: Config, runtime: PathBuf) -> Self {
         Self {
             config,
+            learned: None,
             runtime,
             worker: Mutex::new(None),
             epoch: AtomicU64::new(0),
         }
+    }
+
+    pub fn with_learned(mut self, learned: Arc<Learned>) -> Self {
+        self.learned = Some(learned);
+        self
+    }
+
+    fn knows(&self, boosted: &[String]) -> bool {
+        let known = self.learned.as_ref().map(|learned| learned.active());
+        boosted
+            .iter()
+            .all(|word| known.iter().flatten().any(|term| term.word == *word))
+    }
+
+    fn hotwords(&self, boosted: &[String]) -> Result<String> {
+        let mut words = terms(&self.config.prompt)?;
+        words.extend_from_slice(boosted);
+        words.truncate(100);
+        hotwords(&words.join("\n"))
     }
 
     pub(crate) fn normalizes_ctc_preroll(&self) -> bool {
@@ -429,7 +484,12 @@ impl Engine {
         );
         if let Some(active) = worker.as_mut()
             && active.epoch == epoch
+            && self.knows(&active.boosted)
             && !active.group.exited()?
+            && (!active.edits_pending
+                || active
+                    .edits(Instant::now() + CHILD_GRACE, external_cancelled)
+                    .is_ok())
         {
             return Ok(());
         }
@@ -455,7 +515,6 @@ impl Engine {
 
         let cancelled = || self.cancelled(epoch) || external_cancelled();
         let server = Path::new(&config.server);
-        // Parents also cover the VAD and denoiser beside the model and the worker's lib/.
         let reads = [
             self.runtime.as_path(),
             model.parent().unwrap_or(model),
@@ -470,7 +529,6 @@ impl Engine {
                 cancelled,
             )
             .is_ok_and(|output| output.status.success());
-        // Remember only success, so a transient failure is probed again next start.
         SANDBOX_WORKS.fetch_or(sandbox, Ordering::Relaxed);
         ensure!(!cancelled(), "Speech backend startup cancelled");
         let mut command = if sandbox {
@@ -496,8 +554,9 @@ impl Engine {
                 .arg("--feature-dim")
                 .arg(config.feature_dim.to_string());
         }
-        if config.provider != "cpu" {
-            command.arg("--provider").arg(&config.provider);
+        let provider = provider(config);
+        if provider != "cpu" {
+            command.arg("--provider").arg(provider);
         }
         for (flag, value) in [
             ("--blank-penalty", config.blank_penalty.to_string()),
@@ -509,8 +568,12 @@ impl Engine {
             command.arg(flag).arg(value);
         }
         let mut context_file = None;
+        let mut boosted = Vec::new();
         if config.vocabulary_boosting {
-            let vocabulary = hotwords(&config.prompt)?;
+            if let Some(learned) = &self.learned {
+                boosted = learned.boosted();
+            }
+            let vocabulary = self.hotwords(&boosted)?;
             if !vocabulary.is_empty() {
                 ensure!(
                     model.join("bpe.vocab").is_file(),
@@ -539,6 +602,10 @@ impl Engine {
                 );
                 command.arg(flag).arg(path);
             }
+        }
+        let grammar = config.fix_grammar && grammar_ready(config);
+        if grammar {
+            command.arg("--grammar").arg(grammar_dir(config));
         }
 
         let log_path = self.runtime.join("backend.log");
@@ -571,7 +638,10 @@ impl Engine {
             stdin,
             stdout,
             _hotwords: context_file,
+            boosted,
             epoch,
+            grammar,
+            edits_pending: false,
         };
         let result = worker
             .response(Instant::now() + LOAD_TIMEOUT, &cancelled)
@@ -624,6 +694,9 @@ impl Engine {
             .filter(|active| active.epoch == epoch)
             .context("Speech backend is not running")?;
         let result = (|| {
+            if active.edits_pending {
+                active.edits(Instant::now() + DECODE_TIMEOUT, &cancelled)?;
+            }
             let mut transcript = Transcription::default();
             let mut audio_offset = source_offset as f64 / (RATE * 2) as f64;
             for segment in split_at_pauses_with_limit(&pcm, self.config.max_piece_seconds as usize)
@@ -666,10 +739,37 @@ impl Engine {
         })
     }
 
+    pub fn fix_grammar(&self, text: String, external_cancelled: &impl Fn() -> bool) -> String {
+        let mut worker = self.worker.lock().unwrap();
+        let Some(active) = worker.as_mut().filter(|active| {
+            active.grammar
+                && text.len() <= GRAMMAR_LIMIT
+                && text.split_whitespace().nth(2).is_some()
+        }) else {
+            return text;
+        };
+        let epoch = active.epoch;
+        let cancelled = || self.cancelled(epoch) || external_cancelled();
+        let deadline = Instant::now() + GRAMMAR_TIMEOUT;
+        match active.propose_edits(&text, deadline, &cancelled) {
+            Ok(edits) => {
+                let learned = self.learned.iter().flat_map(|learned| learned.active());
+                let learned = learned.map(|term| term.word).collect();
+                grammar::apply(&text, edits, &self.config, learned).unwrap_or(text)
+            }
+            Err(_) => {
+                let late = cancelled() || Instant::now() >= deadline;
+                if !(active.edits_pending && late) {
+                    *worker = None;
+                }
+                text
+            }
+        }
+    }
+
     pub fn peak_worker_rss_kib(&self) -> Option<u64> {
         let worker = self.worker.lock().ok()?;
         let root = worker.as_ref()?.group.child.id();
-        // bwrap owns the direct child PID; inspect descendants for the recognizer.
         fn peak(pid: u32) -> Option<u64> {
             let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
             let own = status

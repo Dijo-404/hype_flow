@@ -30,7 +30,6 @@ fn write_cue(path: &Path, frequencies: [f64; 2]) -> Result<()> {
     for frequency in frequencies {
         for index in 0..NOTE {
             let index = f64::from(index);
-            // A short attack and exponential release avoid clicks at the note edges.
             let envelope =
                 (index / f64::from(ATTACK)).min(1.0) * (-4.0 * index / f64::from(NOTE)).exp();
             let sample =
@@ -143,7 +142,6 @@ fn pause_playing(paused: &mut Vec<String>) {
     ) else {
         return;
     };
-    // Ignore the exit status so one failing player does not hide those already listed.
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         if let Some((player, "Playing")) = line.split_once('\t')
             && !paused.iter().any(|name| name == player)

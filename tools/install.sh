@@ -1,5 +1,4 @@
 #!/bin/sh
-# Install the staged Rust application without changing compositor settings.
 set -eu
 
 project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -68,12 +67,9 @@ Environment=HYPE_FLOW_SERVICE=1
 ExecStart="$executable" --background
 Restart=on-failure
 RestartSec=2
-# A config error or missing display exits with 1; trying again cannot help.
 RestartPreventExitStatus=1
-# The app reports a killed recognizer and reloads it.
 OOMPolicy=continue
 TimeoutStopSec=10
-# The app stops its own helpers. wl-copy must outlive it to keep the clipboard.
 KillMode=process
 UNIT
 chmod 644 "$unit_stage"

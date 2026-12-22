@@ -203,7 +203,7 @@ fn provenance(values: &Config) -> Result<BTreeMap<String, serde_json::Value>> {
             result.insert(name.into(), fingerprint(&path)?);
         }
     }
-    if let Some(path) = values.provider.strip_prefix("cpu:") {
+    if let Some(path) = hype_flow::setup::provider(values).strip_prefix("cpu:") {
         result.insert("session_config".into(), fingerprint(Path::new(path))?);
     }
 
@@ -267,7 +267,7 @@ fn clean_transcription(transcript: &Transcription, values: &Config) -> Result<St
     if values.hallucination_filtering && transcript.anomaly_score >= values.anomaly_threshold {
         return Ok(String::new());
     }
-    cleanup::process_with_confidence(&transcript.text, values, &transcript.words)
+    cleanup::process_with_confidence(&transcript.text, values, &transcript.words, &[])
 }
 
 fn evaluate(options: Options) -> Result<bool> {
@@ -321,6 +321,7 @@ fn evaluate(options: Options) -> Result<bool> {
             let start = Instant::now();
             let current_detailed = engine.transcribe_detailed(&pcm)?;
             let current = clean_transcription(&current_detailed, &values)?;
+            let current = engine.fix_grammar(current, &|| false);
             let current_raw = &current_detailed.text;
             let elapsed = start.elapsed().as_secs_f64();
             if repeat > 0 {

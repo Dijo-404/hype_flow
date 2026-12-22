@@ -3,7 +3,6 @@ use std::borrow::Cow;
 const SECOND: usize = 16_000 * 2;
 const FRAME: usize = SECOND / 100;
 const PAUSE_FRAMES: usize = 10;
-// One Silero VAD window of mono PCM16.
 const CTC_PREROLL: usize = 512 * 2;
 
 fn leading_silence(pcm: &[u8]) -> usize {
@@ -15,7 +14,6 @@ fn leading_silence(pcm: &[u8]) -> usize {
         * 2
 }
 
-/// Give CTC the same VAD window and split alignment regardless of digital silence.
 pub(crate) fn ctc_preroll(pcm: &[u8]) -> (Cow<'_, [u8]>, isize) {
     let silence = leading_silence(pcm);
     let offset = silence as isize - CTC_PREROLL as isize;
@@ -69,7 +67,6 @@ fn pause_cut(pcm: &[u8], start: usize, limit: usize) -> usize {
     start + (run_start + run_end + PAUSE_FRAMES) / 2 * FRAME
 }
 
-/// Bound every decode, including audio without VAD, and prefer quiet cut points.
 pub fn split_at_pauses_with_limit(pcm: &[u8], maximum_seconds: usize) -> Vec<&[u8]> {
     let maximum = maximum_seconds.max(5) * SECOND;
     let mut remaining = pcm;
@@ -95,17 +92,14 @@ fn power(pcm: &[u8]) -> f64 {
     sum / samples.len().max(1) as f64
 }
 
-/// Commit at pauses after five seconds, or at the bounded decode limit.
 pub(crate) fn eager_cut(pcm: &[u8], maximum_seconds: usize, ctc: bool) -> Option<usize> {
     let maximum = maximum_seconds.max(5) * SECOND;
     let mut padding = 0;
     if ctc && pcm.len() + CTC_PREROLL >= 5 * SECOND {
         let silence = leading_silence(pcm);
         if silence > CTC_PREROLL {
-            // Send the removed silence separately so its duration still counts.
             return Some((silence - CTC_PREROLL).min(maximum));
         }
-        // Match the decoder's preroll without copying PCM on the capture thread.
         padding = CTC_PREROLL - silence;
     }
     let maximum = maximum - padding;
@@ -151,7 +145,6 @@ mod bounded_tests {
 
     #[test]
     fn eager_commit_keeps_quiet_speech_whole() {
-        // A steady voice near -54 dBFS is below the fixed pause level for its whole length.
         let mut pcm: Vec<u8> = [64_i16, -64]
             .repeat(6 * SECOND / 4)
             .into_iter()
@@ -168,7 +161,6 @@ mod bounded_tests {
     #[test]
     fn eager_ctc_separates_excess_digital_silence_before_speech() {
         let mut pcm = vec![0; 3 * SECOND];
-        // The low byte is zero, but this sample is audible PCM.
         pcm.extend([0, 1].repeat(3 * SECOND / 2));
         let prefix = 3 * SECOND - CTC_PREROLL;
         assert_eq!(eager_cut(&pcm, 15, true), Some(prefix));

@@ -2,24 +2,33 @@ use std::env;
 use std::ffi::CString;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::OnceLock;
+use std::thread;
 
 use anyhow::{Context, Result, ensure};
 
 #[allow(dead_code, non_snake_case, unsafe_op_in_unsafe_fn)]
 mod bindings;
+mod grammar;
 
 use bindings::*;
+use grammar::Grammar;
 
 const SAMPLE_RATE: i32 = 16_000;
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * 300;
 const MAX_RESULT: usize = 1024 * 1024;
 const VAD_WINDOW: usize = 512;
+const QUIET_VAD_THRESHOLD: f32 = 0.15;
+const MAX_GAIN: f32 = 10.0;
 const PAD_BEFORE: i64 = 7_200;
 const PAD_AFTER: i64 = 3_200;
 const USAGE: u8 = 64;
+const TEXT_REQUEST: usize = 1 << 31;
+const MAX_TEXT: usize = 16 * 1024;
 
 struct Options {
     encoder: CString,
@@ -32,6 +41,7 @@ struct Options {
     hotwords: Option<(CString, f32)>,
     vad: Option<CString>,
     denoiser: Option<CString>,
+    grammar: Option<PathBuf>,
     warmup: bool,
     normalize_gain: bool,
     soft_speech_retry: bool,
@@ -54,6 +64,7 @@ impl Options {
         let mut ctc = false;
         let mut vad = None;
         let mut denoiser = None;
+        let mut grammar = None;
         let mut warmup = false;
         let mut normalize_gain = false;
         let mut soft_speech_retry = false;
@@ -70,6 +81,7 @@ impl Options {
                 b"--ctc" => ctc = true,
                 b"--vad" => vad = Some(CString::new(args.next()?.as_bytes()).ok()?),
                 b"--denoise" => denoiser = Some(CString::new(args.next()?.as_bytes()).ok()?),
+                b"--grammar" => grammar = Some(PathBuf::from(args.next()?)),
                 b"--warmup" => warmup = true,
                 b"--normalize-gain" => normalize_gain = true,
                 b"--soft-speech-retry" => soft_speech_retry = true,
@@ -105,8 +117,6 @@ impl Options {
             }
         }
         let mut end = ptr::null_mut();
-        // Match the original CLI's C numeric grammar, including signed thread
-        // counts and hexadecimal scores.
         let count = unsafe { libc::strtol(threads.as_ptr(), &mut end, 10) };
         if end
             != threads
@@ -157,6 +167,7 @@ impl Options {
             hotwords,
             vad,
             denoiser,
+            grammar,
             warmup,
             normalize_gain,
             soft_speech_retry,
@@ -232,7 +243,6 @@ impl<'api, T> Native<'api, T> {
     }
 
     fn get(&self) -> &T {
-        // Non-null owned handles contain an initialized object until destruction.
         unsafe { self.ptr.as_ref() }
     }
 }
@@ -246,6 +256,7 @@ impl<T> Drop for Native<'_, T> {
 struct Decoder<'api> {
     api: &'api SherpaApi,
     vad: Option<Native<'api, SherpaOnnxVoiceActivityDetector>>,
+    quiet_vad: Option<Native<'api, SherpaOnnxVoiceActivityDetector>>,
     denoiser: Option<Native<'api, SherpaOnnxOfflineSpeechDenoiser>>,
     recognizer: Native<'api, SherpaOnnxOfflineRecognizer>,
     maximum: usize,
@@ -255,7 +266,6 @@ struct Decoder<'api> {
 }
 
 impl<'api> Decoder<'api> {
-    // Borrow the options for the decoder lifetime to keep all model paths alive.
     fn new(api: &'api SherpaApi, options: &'api Options) -> Result<Self> {
         let mut config = SherpaOnnxOfflineRecognizerConfig {
             feat_config: SherpaOnnxFeatureConfig {
@@ -297,13 +307,12 @@ impl<'api> Decoder<'api> {
             api.SherpaOnnxDestroyOfflineRecognizer,
         )
         .context("initialize offline recognizer")?;
-        let vad = if let Some(model) = &options.vad {
-            // App requests are at most one piece, so VAD never enters long-speech mode or regrows.
+        let detector = |model: &CString, threshold| {
             let piece = options.max_piece_seconds as f32;
             let config = SherpaOnnxVadModelConfig {
                 silero_vad: SherpaOnnxSileroVadModelConfig {
                     model: model.as_ptr(),
-                    threshold: options.vad_threshold,
+                    threshold,
                     min_silence_duration: options.vad_min_silence,
                     min_speech_duration: 0.06,
                     window_size: VAD_WINDOW as i32,
@@ -314,17 +323,24 @@ impl<'api> Decoder<'api> {
                 provider: c"cpu".as_ptr(),
                 ..Default::default()
             };
-            Some(
-                Native::new(
-                    api,
-                    unsafe { (api.SherpaOnnxCreateVoiceActivityDetector)(&config, piece + 5.0) },
-                    api.SherpaOnnxDestroyVoiceActivityDetector,
-                )
-                .context("initialize voice activity detector")?,
+            Native::new(
+                api,
+                unsafe { (api.SherpaOnnxCreateVoiceActivityDetector)(&config, piece + 5.0) },
+                api.SherpaOnnxDestroyVoiceActivityDetector,
             )
-        } else {
-            None
+            .context("initialize voice activity detector")
         };
+        let vad = options
+            .vad
+            .as_ref()
+            .map(|model| detector(model, options.vad_threshold))
+            .transpose()?;
+        let quiet_vad = options
+            .vad
+            .as_ref()
+            .filter(|_| options.normalize_gain)
+            .map(|model| detector(model, options.vad_threshold.min(QUIET_VAD_THRESHOLD)))
+            .transpose()?;
         let denoiser = if let Some(model) = &options.denoiser {
             let config = SherpaOnnxOfflineSpeechDenoiserConfig {
                 model: SherpaOnnxOfflineSpeechDenoiserModelConfig {
@@ -351,6 +367,7 @@ impl<'api> Decoder<'api> {
         Ok(Self {
             api,
             vad,
+            quiet_vad,
             denoiser,
             recognizer,
             maximum: options.max_piece_seconds * SAMPLE_RATE as usize,
@@ -380,24 +397,19 @@ impl<'api> Decoder<'api> {
         if let Some(denoised) = clean.as_ref().and_then(|clean| {
             let audio = clean.get();
             if audio.n > 0 && audio.sample_rate == SAMPLE_RATE && !audio.samples.is_null() {
-                // The pinned API owns n readable samples for the result's lifetime.
                 Some(unsafe { slice::from_raw_parts(audio.samples, audio.n as usize) })
             } else {
                 None
             }
         }) {
-            // Reuse the input allocation instead of keeping both buffers.
             audio.clear();
             audio.extend_from_slice(denoised);
         }
         drop(clean);
-        // Quiet-input measurements found VAD deletions, so the optional gain runs
-        // before VAD, after denoising. Gain never exceeds +20 dB.
-        if self.normalize_gain {
-            normalize_gain(&mut audio);
-        }
+        let quiet = self.normalize_gain && normalize_gain(&mut audio) == MAX_GAIN;
         let audible = self.soft_speech_retry && audible_speech(&audio);
-        let (audio, time_map, fallback) = if let Some(vad) = &self.vad {
+        let vad = if quiet { &self.quiet_vad } else { &self.vad };
+        let (audio, time_map, fallback) = if let Some(vad) = vad {
             let (speech, time_map) = speech_only(api, vad.as_ptr(), &audio, self.preserve_pauses)?;
             let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
             let mut stderr = io::stderr().lock();
@@ -414,7 +426,6 @@ impl<'api> Decoder<'api> {
             } else {
                 let kept = speech.len() as f32 / SAMPLE_RATE as f32;
                 let _ = writeln!(stderr, "vad kept {kept:.2} of {seconds:.2} s");
-                // Decoding is deterministic, so only audio that VAD changed is worth a retry.
                 let fallback = (audible && speech != audio).then_some(audio);
                 (speech, time_map, fallback)
             }
@@ -502,7 +513,6 @@ impl<'api> Decoder<'api> {
                 audio.len() as i32,
             );
         }
-        // AcceptWaveformOffline copies its input into the stream.
         drop(audio);
         unsafe { (api.SherpaOnnxDecodeOfflineStream)(self.recognizer.as_ptr(), stream.as_ptr()) };
         let result = Native::new(
@@ -644,7 +654,6 @@ fn remap_timestamps(result: &mut serde_json::Value, offset: usize, map: &[Speech
             if let (Some(start), Some(length)) = (original.get(index), duration.as_f64()) {
                 let start_sample = ((start + offset) * SAMPLE_RATE as f64).round() as usize;
                 let end_sample = ((start + length + offset) * SAMPLE_RATE as f64).round() as usize;
-                // An interval crossing a VAD join contains removed silence, not word duration.
                 reliable.push(
                     length.is_finite()
                         && length >= 0.0
@@ -677,7 +686,6 @@ fn remap_timestamps(result: &mut serde_json::Value, offset: usize, map: &[Speech
 }
 
 fn audible_speech(audio: &[f32]) -> bool {
-    // Require sustained energy as well as OpenWhispr's RMS/peak thresholds.
     let mut run = 0;
     let mut longest = 0;
     let mut speech_samples = 0;
@@ -700,16 +708,16 @@ fn audible_speech(audio: &[f32]) -> bool {
     longest >= 3 && speech_samples >= SAMPLE_RATE as usize / 10
 }
 
-fn normalize_gain(audio: &mut [f32]) {
+fn normalize_gain(audio: &mut [f32]) -> f32 {
     let peak = audio.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
-    // Leave silence and extremely low-level noise untouched.
     if peak < 0.0001 {
-        return;
+        return 1.0;
     }
-    let gain = (std::f32::consts::FRAC_1_SQRT_2 / peak).clamp(1.0, 10.0);
+    let gain = (std::f32::consts::FRAC_1_SQRT_2 / peak).clamp(1.0, MAX_GAIN);
     for sample in audio {
         *sample *= gain;
     }
+    gain
 }
 
 fn split_samples(mut audio: &[f32], maximum: usize) -> Vec<std::ops::Range<usize>> {
@@ -739,7 +747,6 @@ fn split_samples(mut audio: &[f32], maximum: usize) -> Vec<std::ops::Range<usize
     pieces
 }
 
-/// Parses a kernel CPU list such as "0-3,8".
 fn cpu_list(text: &str) -> Option<Vec<usize>> {
     let mut cpus = Vec::new();
     for part in text.trim().split(',') {
@@ -770,7 +777,6 @@ fn prefer_fast_cores(threads: usize) {
                 libc::CPU_SET(cpu, &mut chosen);
             }
         }
-        // Keep the original set when it leaves too few fast cores for the decode threads.
         if libc::CPU_COUNT(&chosen) as usize >= threads {
             libc::sched_setaffinity(0, size, &chosen);
         }
@@ -785,21 +791,52 @@ fn run(options: &Options, input: &mut impl Read, output: &mut impl Write) -> Res
         .join("lib/libsherpa-onnx-c-api.so");
     let api = unsafe { SherpaApi::new(&library) }
         .with_context(|| format!("load {}", library.display()))?;
-    // Threads that the runtime starts from here on inherit the choice.
     prefer_fast_cores(options.threads as usize);
     let decoder = Decoder::new(&api, options)?;
     if options.warmup {
         decoder.decode(vec![0.0; SAMPLE_RATE as usize])?;
     }
     send_result(output, b"{\"ready\":true}").context("write readiness")?;
+    let grammar = OnceLock::new();
+    thread::scope(|scope| {
+        if let Some(directory) = &options.grammar {
+            scope.spawn(|| {
+                match Grammar::load(&library.with_file_name("libonnxruntime.so"), directory) {
+                    Ok(model) => drop(grammar.set(model)),
+                    Err(error) => eprintln!("grammar model: {error:#}"),
+                }
+            });
+        }
+        serve(&decoder, &grammar, input, output)
+    })
+}
 
+fn serve(
+    decoder: &Decoder,
+    grammar: &OnceLock<Grammar>,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<ExitCode> {
     loop {
-        let count = match read_count(input) {
+        match read_count(input) {
             Ok(None) => return Ok(ExitCode::SUCCESS),
-            Ok(Some(count)) if (1..=MAX_SAMPLES).contains(&count) => count,
+            Ok(Some(count)) if (1..=MAX_SAMPLES).contains(&count) => {
+                decoder.process(read_samples(input, count)?, output)?;
+            }
+            Ok(Some(count)) if (TEXT_REQUEST..=TEXT_REQUEST + MAX_TEXT).contains(&count) => {
+                let mut text = vec![0; count - TEXT_REQUEST];
+                input.read_exact(&mut text).context("read text payload")?;
+                let edits = grammar
+                    .get()
+                    .context("not ready")
+                    .and_then(|grammar| grammar.propose(str::from_utf8(&text)?))
+                    .inspect_err(|error| eprintln!("grammar model: {error:#}"))
+                    .unwrap_or_default();
+                let response = serde_json::json!({ "edits": edits });
+                send_result(output, &serde_json::to_vec(&response)?).context("write edits")?;
+            }
             _ => return Ok(ExitCode::from(USAGE)),
-        };
-        decoder.process(read_samples(input, count)?, output)?;
+        }
         #[cfg(target_env = "gnu")]
         unsafe {
             libc::malloc_trim(0);
@@ -894,10 +931,10 @@ mod tests {
             assert_eq!(input, output);
         }
         let mut quiet = vec![0.001, -0.001];
-        normalize_gain(&mut quiet);
+        assert_eq!(normalize_gain(&mut quiet), MAX_GAIN);
         assert!((quiet[0] - 0.01).abs() < 1e-6);
         let mut normal = vec![0.5, -0.5];
-        normalize_gain(&mut normal);
+        assert!(normalize_gain(&mut normal) < MAX_GAIN);
         assert!((normal[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
         let mut loud = vec![1.0, -1.0];
         normalize_gain(&mut loud);

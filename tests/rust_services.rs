@@ -159,6 +159,7 @@ fn exercise_services(root: &Path) {
         case "$*" in
         --list-types)
             if [ -f "$HOME/unreadable" ]; then echo 'clipboard owner hung' >&2; exit 1; fi
+            if [ -f "$HOME/secret" ]; then echo x-kde-passwordManagerHint; fi
             printf 'image/png\ntext/plain;charset=utf-8\n' ;;
         '--no-newline --type text'|'--no-newline --type text/plain;charset=utf-8') cat "$selection_file" ;;
         *) exit 2 ;;
@@ -197,7 +198,7 @@ fn exercise_services(root: &Path) {
     write_focus(2);
     fs::write(&clipboard, "previous").unwrap();
     assert_eq!(
-        output::deliver("hello", Some(&firefox), true, true, true).unwrap(),
+        output::deliver("hello", Some(&firefox), true, true, true, || false).unwrap(),
         "Pasted and sent",
     );
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "hello ");
@@ -207,13 +208,28 @@ fn exercise_services(root: &Path) {
     );
     wait_for(&clipboard, "previous");
 
-    output::deliver("first rapid paste", Some(&firefox), true, false, false).unwrap();
-    output::deliver("second rapid paste", Some(&firefox), true, false, false).unwrap();
+    output::deliver(
+        "first rapid paste",
+        Some(&firefox),
+        true,
+        false,
+        false,
+        || false,
+    )
+    .unwrap();
+    output::deliver(
+        "second rapid paste",
+        Some(&firefox),
+        true,
+        false,
+        false,
+        || false,
+    )
+    .unwrap();
     output::finish_pending();
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "previous");
     fs::remove_file(root.join("spawned")).unwrap();
-    output::deliver("checked once", Some(&firefox), true, false, false).unwrap();
-    // Save the clipboard, confirm it still holds the transcript, then check focus once.
+    output::deliver("checked once", Some(&firefox), true, false, false, || false).unwrap();
     assert_eq!(
         fs::read_to_string(root.join("spawned")).unwrap(),
         "wl-paste\nwl-paste\nwl-paste\nniri\n"
@@ -222,20 +238,52 @@ fn exercise_services(root: &Path) {
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "previous");
     fs::write(root.join("unreadable"), []).unwrap();
     assert_eq!(
-        output::deliver("unsaved", Some(&firefox), true, false, false).unwrap(),
-        "Pasted · clipboard not restored"
+        output::deliver("unsaved", Some(&firefox), true, false, false, || false).unwrap(),
+        "Pasted · replaced what you had copied"
     );
     fs::remove_file(root.join("unreadable")).unwrap();
     output::finish_pending();
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "unsaved");
     fs::write(&clipboard, "previous").unwrap();
 
+    let read_back = |text: &str| {
+        fs::write(&clipboard, text).unwrap();
+        let mut copied = None;
+        output::deliver_guarded_until(
+            "dictated",
+            Some(&firefox),
+            true,
+            false,
+            false,
+            false,
+            Instant::now(),
+            &mut copied,
+            || false,
+        )
+        .unwrap();
+        output::finish_pending();
+        copied
+    };
+    assert_eq!(read_back("corrected text").unwrap(), "corrected text");
+    assert_eq!(read_back(&"long ".repeat(5000)), None);
+    fs::write(root.join("secret"), []).unwrap();
+    assert_eq!(read_back("hunter2"), None);
+    fs::remove_file(root.join("secret")).unwrap();
+    fs::write(&clipboard, "previous").unwrap();
+
     let code = json!({"id": 1, "app_id": "com.microsoft.VSCode"});
     let primary = root.join("primary");
     fs::write(&primary, "previous primary").unwrap();
     fs::remove_file(root.join("spawned")).unwrap();
-    output::deliver("Codex webview text", Some(&code), true, false, false).unwrap();
-    // Save both selections, check them after setting primary, then check focus once.
+    output::deliver(
+        "Codex webview text",
+        Some(&code),
+        true,
+        false,
+        false,
+        || false,
+    )
+    .unwrap();
     assert_eq!(
         fs::read_to_string(root.join("spawned")).unwrap(),
         format!("{}niri\n", "wl-paste\n".repeat(6))
@@ -246,11 +294,22 @@ fn exercise_services(root: &Path) {
             .unwrap()
             .ends_with("-M shift -k Insert -m shift\n")
     );
-    output::deliver("rapid Codex text", Some(&code), true, false, false).unwrap();
+    output::deliver("rapid Codex text", Some(&code), true, false, false, || {
+        false
+    })
+    .unwrap();
     output::finish_pending();
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "previous");
     assert_eq!(fs::read_to_string(&primary).unwrap(), "previous primary");
-    output::deliver("keep newer selection", Some(&code), true, false, false).unwrap();
+    output::deliver(
+        "keep newer selection",
+        Some(&code),
+        true,
+        false,
+        false,
+        || false,
+    )
+    .unwrap();
     fs::write(&primary, "copied separately in primary").unwrap();
     output::finish_pending();
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "previous");
@@ -258,7 +317,15 @@ fn exercise_services(root: &Path) {
         fs::read_to_string(&primary).unwrap(),
         "copied separately in primary"
     );
-    output::deliver("manual primary copy", Some(&code), true, false, false).unwrap();
+    output::deliver(
+        "manual primary copy",
+        Some(&code),
+        true,
+        false,
+        false,
+        || false,
+    )
+    .unwrap();
     output::copy_text("explicit primary copy", true).unwrap();
     output::finish_pending();
     assert_eq!(
@@ -267,14 +334,19 @@ fn exercise_services(root: &Path) {
     );
     fs::write(&primary, "primary before failed keyboard").unwrap();
     executable(&bin.join("wtype"), "exit 1");
-    assert!(output::deliver("failed Code paste", Some(&code), true, false, false).is_err());
+    assert!(
+        output::deliver("failed Code paste", Some(&code), true, false, false, || {
+            false
+        })
+        .is_err()
+    );
     output::finish_pending();
     assert_eq!(
         fs::read_to_string(&primary).unwrap(),
         "primary before failed keyboard"
     );
     assert!(
-        output::deliver_until(
+        output::deliver(
             "cancel Code before keys",
             Some(&code),
             true,
@@ -296,7 +368,7 @@ fn exercise_services(root: &Path) {
     fs::remove_file(&typing).unwrap();
     let began = Instant::now();
     assert!(
-        output::deliver_until(
+        output::deliver(
             "must not paste",
             Some(&firefox),
             true,
@@ -316,7 +388,7 @@ fn exercise_services(root: &Path) {
         r#"printf %s "$$" > "$HOME/typing-pid"; sleep 0.5; printf typed > "$HOME/typing""#,
     );
     assert!(
-        output::deliver_until(
+        output::deliver(
             "cancel stalled keyboard",
             Some(&firefox),
             true,
@@ -339,7 +411,7 @@ fn exercise_services(root: &Path) {
 
     let terminal = json!({"id": 1, "app_id": "Alacritty"});
     assert_eq!(
-        output::deliver("terminal", Some(&terminal), true, false, true).unwrap(),
+        output::deliver("terminal", Some(&terminal), true, false, true, || false).unwrap(),
         "Pasted"
     );
     assert!(
@@ -355,8 +427,8 @@ fn exercise_services(root: &Path) {
     fs::write(root.join("closed"), []).unwrap();
     write_focus(2);
     assert_eq!(
-        output::deliver("recover me", Some(&firefox), true, false, true).unwrap(),
-        "Copied · focus changed"
+        output::deliver("recover me", Some(&firefox), true, false, true, || false).unwrap(),
+        "Copied · paste it where you need it"
     );
     assert!(!typing.exists());
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "recover me");
@@ -367,8 +439,8 @@ fn exercise_services(root: &Path) {
     write_focus(1);
     fs::write(root.join("new-selection"), "new clipboard item").unwrap();
     assert_eq!(
-        output::deliver("recover this", Some(&firefox), true, false, false).unwrap(),
-        "Copied · clipboard changed"
+        output::deliver("recover this", Some(&firefox), true, false, false, || false).unwrap(),
+        "Not pasted · copy it in Hype Flow under General"
     );
     assert!(!typing.exists());
     assert_eq!(
@@ -381,8 +453,8 @@ fn exercise_services(root: &Path) {
     );
     fs::write(root.join("new-selection"), "newer clipboard item").unwrap();
     assert_eq!(
-        output::deliver("keep Code text", Some(&code), true, false, false).unwrap(),
-        "Copied · clipboard changed"
+        output::deliver("keep Code text", Some(&code), true, false, false, || false).unwrap(),
+        "Not pasted · copy it in Hype Flow under General"
     );
     output::finish_pending();
     assert!(!typing.exists());
@@ -400,24 +472,30 @@ fn exercise_services(root: &Path) {
 
     let path = hook::hook_path();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    assert_eq!(hook::run_hook("cleaned"), ("cleaned".into(), None));
+    assert_eq!(
+        hook::run_hook("cleaned", || false),
+        ("cleaned".into(), None)
+    );
     executable(&path, "tr a-z A-Z");
-    assert_eq!(hook::run_hook("cleaned"), ("CLEANED".into(), None));
+    assert_eq!(
+        hook::run_hook("cleaned", || false),
+        ("CLEANED".into(), None)
+    );
     executable(
         &path,
         "echo 'transcript stderr should stay private' >&2; exit 3",
     );
-    let (text, note) = hook::run_hook("cleaned");
+    let (text, note) = hook::run_hook("cleaned", || false);
     assert_eq!(text, "cleaned");
     assert!(note.unwrap().contains("status 3"));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o722)).unwrap();
-    let (text, note) = hook::run_hook("cleaned");
+    let (text, note) = hook::run_hook("cleaned", || false);
     assert_eq!(text, "cleaned");
     assert!(note.unwrap().contains("skipped"));
     let hook_pid = root.join("hook-pid");
     executable(&path, r#"printf %s "$$" > "$HOME/hook-pid"; exec sleep 60"#);
     let start = Instant::now();
-    let (text, note) = hook::run_hook_until("cleaned", || {
+    let (text, note) = hook::run_hook("cleaned", || {
         fs::read_to_string(&hook_pid).is_ok_and(|pid| !pid.is_empty())
     });
     assert_eq!(text, "cleaned");
@@ -486,7 +564,6 @@ fn exercise_services(root: &Path) {
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
             .count()
     };
-    // The rejected save and the first install changed config.kdl; the second install did not.
     assert_eq!(backups("config.kdl.hype-flow-backup-"), 2);
 
     let mut values = Config {

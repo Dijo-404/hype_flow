@@ -1,4 +1,3 @@
-/// Main-thread state and generation checks shared by capture and worker callbacks.
 #[derive(Debug)]
 pub struct Session {
     pub phase: &'static str,
@@ -58,7 +57,6 @@ impl Session {
         !self.closing && generation == self.generation
     }
 
-    /// Ends a failed dictation; the worker restarts on the next recording, which stays allowed.
     pub fn fail(&mut self) {
         self.busy = false;
         self.unloaded = true;

@@ -123,7 +123,6 @@ class EvalToolsTests(unittest.TestCase):
             self.assertGreater(durations["speed_0.9"], 1.05)
             self.assertLess(durations["speed_1.1"], 0.98)
             for codec in ("mp3", "opus"):
-                # MP3 may retain a padded encoder frame at 16 kHz.
                 self.assertAlmostEqual(durations[codec], 1, delta=0.08)
             self.assertTrue(
                 all(item["text"] == "unchanged reference" for item in outputs)

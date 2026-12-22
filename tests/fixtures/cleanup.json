@@ -273,17 +273,17 @@
   {
     "input": "It took two to three hours. It costs between five and ten dollars.",
     "settings": { "format_numbers": true },
-    "output": "It took two to three hours. It costs between five and ten dollars."
+    "output": "It took 2 to 3 hours. It costs between $5 and $10."
   },
   {
     "input": "It costs five or ten dollars, between five and ten minutes.",
     "settings": { "format_numbers": true },
-    "output": "It costs five or ten dollars, between five and ten minutes."
+    "output": "It costs $5 or $10, between 5 and 10 minutes."
   },
   {
     "input": "Meet at three thirty. I need five or six minutes. I'll be there in two or three days.",
     "settings": { "format_numbers": true },
-    "output": "Meet at three thirty. I need five or six minutes. I'll be there in two or three days."
+    "output": "Meet at three thirty. I need 5 or 6 minutes. I'll be there in 2 or 3 days."
   },
   {
     "input": "It was twenty twenty dollars.",

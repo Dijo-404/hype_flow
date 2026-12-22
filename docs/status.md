@@ -270,6 +270,24 @@ The live Wayland app reached Ready after switching to CTC. The installed
 recognizer passed the three original leading-silence checks with the saved
 denoising setting enabled.
 
+## Grammar fixes
+
+`fix_grammar` is off by default. On 1,319 public transcripts (28,322 words) it
+made five edits and moved Whisper-normalized errors from 1,688 to 1,690. On 161
+written sentences with planted mistakes it fully corrected 138 and damaged none.
+On 183 correct sentences it changed one. The rules refuse edits that broke
+correct text in review: “an” before names such as nginx or ssh, commands such as
+“Everybody stay calm”, app names such as Teams, “the species are”, and
+present-tense fixes next to “yesterday” or “last week”.
+
+It adds 113–117 MiB to the worker: 340 to 455 MiB with CTC, and 909 to
+1,026 MiB with Unified, which passes the 1 GB goal.
+
+At two to three times CPU capacity, the check took 23 ms at the median, 65 ms at
+p95 and 131 ms at most. The grammar model loads in the background, so it does not
+hold back the first dictation; until it is ready, text is left unchanged. The
+check uses no CPU after its reply. An idle computer has not been measured.
+
 ## Follow-through against both plans
 
 | Plan           | Reference | Follow-through                                                                                                                                                                                                                                                          |
@@ -278,7 +296,7 @@ denoising setting enabled.
 | A1, A3, A4     | 1, 10, 11 | Conservative fuzzy matching and echo filter, plus opt-in confidence gating. Added a reference-hotword sanity gate and keyword/control sweeps. Keep boosting opt-in until it improves recall on representative jargon without hurting controls.                          |
 | A2, L1, M1, M4 | 6, 12     | Bounded pieces release audio after decode. Cancellation discards queued pieces. Typed results preserve total input duration, including skipped silent chunks. Real microphone contention and allocator peak comparisons remain hardware measurements.                   |
 | A5, A6, L3     | 2, 11     | Opt-in capped gain and one energy-gated retry. The harness compares gain, VAD, denoise, thread count, blank penalty, beam paths, piece length and model-local ORT options. Production defaults require larger paired comparisons.                                       |
-| A7             | 13        | Added opt-in number formatting using guarded `text-processing-rs` grammars. Preserve prose number words and protected spans.                                                                                                                                            |
+| A7             | 13        | Added opt-in number formatting. Every number follows one rule; prose number words and protected spans stay.                                                                                                                                                             |
 | A8             | 9         | Exact invariance remains available and reports punctuation differences. `--word-invariance` separately checks normalized word sequences while recording exact-format differences.                                                                                       |
 | L2             | 15        | Tested the fallback and held-modifier behavior. Live modifier polling needs readable keyboard devices.                                                                                                                                                                  |
 | M2, M3         | 20        | Added shorter idle unload options and checksum-pinned Parakeet 110M exports. Both use 80 features and greedy decoding. CTC was the first-run default until Unified returned.                                                                                            |

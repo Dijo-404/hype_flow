@@ -1,4 +1,3 @@
-//! Deterministic, opt-in spoken punctuation. Protected spans are handled by cleanup.
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
@@ -20,7 +19,6 @@ pub fn whole_command(text: &str) -> Option<&'static str> {
         "comma" => Some(","),
         "question mark" => Some("?"),
         "exclamation mark" | "exclamation point" => Some("!"),
-        // This retracts the current utterance only, never text in another application.
         "scratch that" => Some(""),
         _ => None,
     }
@@ -43,7 +41,6 @@ pub fn spoken_punctuation(text: &str) -> String {
         .into_owned()
 }
 
-/// Capitalize sentence starts without changing mixed-case identifiers or acronyms.
 pub fn capitalize_sentences(text: &str, protected: &[(usize, usize)]) -> String {
     static STARTS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?:^|[.!?\n]\s+)(?P<word>\p{L}[\p{L}\p{N}_-]*)").unwrap());

@@ -16,7 +16,6 @@ fn staged_worker() -> TempDir {
     let library = LIBRARY.get_or_init(|| {
         let build = tempfile::tempdir().unwrap();
         let root = build.path();
-        // Use the pinned layouts without the dynamic loader, which the fake supplies.
         let (types, _) = include_str!("../src/bindings.rs")
             .split_once("pub struct SherpaApi {")
             .unwrap();
@@ -56,7 +55,6 @@ fn worker(stage: &TempDir) -> Command {
 }
 
 fn spawn(command: &mut Command) -> std::process::Child {
-    // Parallel test children can briefly inherit a staged executable's write FD.
     for _ in 0..5 {
         match command.spawn() {
             Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
@@ -155,6 +153,28 @@ fn malformed_requests_and_clean_eof_have_distinct_statuses() {
         assert!(stdout.is_empty());
         assert_released(&output, &["vad", "denoiser", "recognizer"]);
     }
+}
+
+#[test]
+fn text_requests_get_no_edits_when_the_grammar_model_cannot_load() {
+    let stage = staged_worker();
+    let mut command = worker(&stage);
+    command.args(["model", "2", "--grammar", "missing"]);
+    let text = b"He go to school.";
+    let mut input = (text.len() as u32 | 1 << 31).to_le_bytes().to_vec();
+    input.extend(text);
+    input.extend(pcm(&[16384, -16384, 1]));
+    input.extend(((1_u32 << 31) + 16 * 1024 + 1).to_le_bytes());
+    let output = run(command, &input);
+    assert_eq!(output.status.code(), Some(64));
+    let mut stdout = output.stdout.as_slice();
+    assert_eq!(frame(&mut stdout), READY);
+    assert_eq!(frame(&mut stdout), b"{\"edits\":[]}");
+    assert_eq!(
+        frame(&mut stdout),
+        b"{\"samples\":[0.5, -0.5, 3.0517578e-5]}"
+    );
+    assert!(stdout.is_empty());
 }
 
 #[test]
@@ -315,7 +335,6 @@ fn long_vad_output_is_split_with_chunk_times_in_source_audio() {
     let mut stdout = output.stdout.as_slice();
     assert_eq!(frame(&mut stdout), READY);
     let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
-    // 6.85 s of padded speech splits in the silence inserted between VAD ranges.
     assert_eq!(result["text"], "58400 51200");
     let chunks = result["chunks"].as_array().unwrap();
     assert_eq!(chunks.len(), 2);
@@ -329,9 +348,7 @@ fn long_vad_output_is_split_with_chunk_times_in_source_audio() {
     {
         assert!(close(&chunk["audio_offset_seconds"], offset), "{chunk}");
         assert!(close(&chunk["audio_duration_seconds"], duration), "{chunk}");
-        // Piece-relative times land on the source speech: 1.05 s and 5.0 s.
         assert!(close(&chunk["result"]["timestamps"][0], time), "{chunk}");
-        // The app drops chunks that extend past the 8-second request.
         assert!(offset + duration <= 8.0);
     }
 }
@@ -449,6 +466,30 @@ fn audible_empty_vad_can_retry_once_but_default_still_rejects_it() {
 }
 
 #[test]
+fn quiet_audio_uses_the_sensitive_detector() {
+    for (level, gain, threshold) in [
+        (100, true, "0.15"),
+        (30_000, true, "0.3"),
+        (100, false, "0.3"),
+    ] {
+        let stage = staged_worker();
+        let mut command = worker(&stage);
+        command
+            .env("FAKE_SHERPA_MODE", "quiet")
+            .args(["model", "2", "--vad", "vad"]);
+        if gain {
+            command.arg("--normalize-gain");
+        }
+        let output = run(command, &pcm(&[level; 512]));
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostics.contains(&format!("threshold {threshold}\n")),
+            "{level}: {diagnostics}"
+        );
+    }
+}
+
+#[test]
 fn low_memory_model_can_select_eighty_feature_bins() {
     let stage = staged_worker();
     let mut command = worker(&stage);
@@ -466,7 +507,6 @@ fn low_memory_model_can_select_eighty_feature_bins() {
 
 #[test]
 fn audible_empty_recognition_retries_once_only_when_vad_trimmed_audio() {
-    // Without VAD the retry would decode identical audio, so it is skipped.
     for (vad, retry) in [(true, false), (true, true), (false, true)] {
         let stage = staged_worker();
         let mut command = worker(&stage);

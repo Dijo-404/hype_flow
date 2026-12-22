@@ -13,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-// OpenWhispr's Linux terminal classes use Ctrl+Shift+V instead of Ctrl+V.
 const TERMINALS: &[&str] = &[
     "konsole",
     "gnome-terminal",
@@ -48,6 +47,7 @@ const TERMINALS: &[&str] = &[
 ];
 const RESTORE_DELAY: Duration = Duration::from_millis(800);
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(3);
+const COPIED_TEXT_LIMIT: usize = 20_000;
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 struct Selection {
     generation: u64,
@@ -103,7 +103,6 @@ pub fn is_terminal(app_id: &str) -> bool {
 }
 
 pub fn use_shift_insert(app_id: &str) -> bool {
-    // OpenWhispr routes VS Code/Cursor away from Ctrl+V, including their embedded chat and terminal inputs.
     matches!(
         app_id.to_ascii_lowercase().as_str(),
         "code"
@@ -173,7 +172,26 @@ pub fn copy_text(text: &str, primary: bool) -> Result<()> {
 
 enum Clipboard {
     Empty,
-    Content(String, Vec<u8>),
+    Content {
+        kind: String,
+        data: Vec<u8>,
+        secret: bool,
+    },
+}
+
+impl Clipboard {
+    fn copied_text(&self) -> Option<String> {
+        match self {
+            Self::Content {
+                kind,
+                data,
+                secret: false,
+            } if kind.starts_with("text/plain") && data.len() <= COPIED_TEXT_LIMIT => {
+                String::from_utf8(data.clone()).ok()
+            }
+            _ => None,
+        }
+    }
 }
 
 fn read_selection(kind: &str, primary: bool) -> Option<Vec<u8>> {
@@ -214,7 +232,13 @@ fn previous_selection(primary: bool) -> Option<Clipboard> {
         return Some(Clipboard::Empty);
     };
     let data = read_selection(kind, primary)?;
-    Some(Clipboard::Content(kind.to_owned(), data))
+    Some(Clipboard::Content {
+        kind: kind.to_owned(),
+        data,
+        secret: names
+            .split_whitespace()
+            .any(|name| name == "x-kde-passwordManagerHint"),
+    })
 }
 
 fn still_selected(transcript: &str, primary: bool) -> bool {
@@ -282,7 +306,7 @@ fn restore_after_paste(
                 let args = ["--primary", "--clear"];
                 write_clipboard(&args[if primary { 0 } else { 1 }..], None)
             }
-            Clipboard::Content(kind, data) => {
+            Clipboard::Content { kind, data, .. } => {
                 let args = ["--primary", "--type", &kind];
                 write_clipboard(&args[if primary { 0 } else { 1 }..], Some(&data))
             }
@@ -330,7 +354,6 @@ fn keyboard_devices() -> Option<Vec<File>> {
         if !entry.file_name().to_str()?.starts_with("event") {
             continue;
         }
-        // An unreadable device may be the active keyboard; retain the fixed wait.
         let device = File::open(entry.path()).ok()?;
         let mut supported = [0u8; KEY_BITMAP_BYTES];
         // Linux EVIOCGBIT(EV_KEY, 96), read capabilities without consuming events.
@@ -409,22 +432,11 @@ fn wait_for_modifiers(
         cancelled,
         Duration::from_millis(50),
         Duration::from_millis(1500),
-        // The shortcut was pressed before decoding, so its keys have had that time to lift.
         Duration::from_millis(180).saturating_sub(stopped.elapsed()),
     )
 }
 
 pub fn deliver(
-    text: &str,
-    target: Option<&Value>,
-    paste: bool,
-    trailing_space: bool,
-    press_enter: bool,
-) -> Result<String> {
-    deliver_until(text, target, paste, trailing_space, press_enter, || false)
-}
-
-pub fn deliver_until(
     text: &str,
     target: Option<&Value>,
     paste: bool,
@@ -440,6 +452,7 @@ pub fn deliver_until(
         press_enter,
         false,
         Instant::now(),
+        &mut None,
         cancelled,
     )
 }
@@ -453,6 +466,7 @@ pub fn deliver_guarded_until(
     press_enter: bool,
     modifier_release_guard: bool,
     stopped: Instant,
+    copied: &mut Option<String>,
     cancelled: impl Fn() -> bool,
 ) -> Result<String> {
     ensure!(!cancelled(), "Clipboard delivery cancelled");
@@ -463,15 +477,14 @@ pub fn deliver_guarded_until(
     let mut selection = SELECTION.lock().unwrap_or_else(|error| error.into_inner());
     ensure!(!cancelled(), "Clipboard delivery cancelled");
     let previous = replace_selection(&transcript, false, paste, &mut selection)?;
+    *copied = previous.as_ref().and_then(Clipboard::copied_text);
     if !paste {
         copy_text(&transcript, true)?;
         return Ok("Copied".to_owned());
     }
-    // The compositor must release the shortcut modifiers before synthesized keys.
     wait_for_modifiers(modifier_release_guard, stopped, &cancelled)?;
     ensure!(!cancelled(), "Clipboard delivery cancelled");
     let id = target.and_then(window_id);
-    // Check selections, then focus once before typing; Shift+Insert checks after setting primary.
     let focused = || id.is_some_and(|id| same_focus(id) || refocus(id));
     let app_id = target
         .and_then(|window| window.get("app_id"))
@@ -481,19 +494,18 @@ pub fn deliver_guarded_until(
     let shift_insert = use_shift_insert(app_id);
     if !shift_insert && !still_selected(&transcript, false) {
         copy_text(&transcript, true)?;
-        return Ok("Copied · clipboard changed".to_owned());
+        return Ok("Not pasted · copy it in Hype Flow under General".to_owned());
     }
     if !shift_insert && !focused() {
         copy_text(&transcript, true)?;
-        return Ok("Copied · focus changed".to_owned());
+        return Ok("Copied · paste it where you need it".to_owned());
     }
     ensure!(!cancelled(), "Clipboard delivery cancelled");
     if shift_insert {
         let mut primary = PRIMARY.lock().unwrap_or_else(|error| error.into_inner());
         let previous_primary = replace_selection(&transcript, true, true, &mut primary)?;
-        // Skip the primary restore so the transcript stays recoverable there.
         if !still_selected(&transcript, false) {
-            return Ok("Copied · clipboard changed".to_owned());
+            return Ok("Not pasted · copy it in Hype Flow under General".to_owned());
         }
         let pasted: Result<bool> = (|| {
             ensure!(!cancelled(), "Clipboard delivery cancelled");
@@ -505,7 +517,7 @@ pub fn deliver_guarded_until(
         })();
         restore_after_paste(previous_primary, transcript.clone(), &mut primary, true);
         if !pasted? {
-            return Ok("Copied · paste target changed".to_owned());
+            return Ok("Copied · paste it where you need it".to_owned());
         }
     } else if terminal {
         type_keys(
@@ -520,7 +532,6 @@ pub fn deliver_guarded_until(
             &cancelled,
         )?;
     }
-    // The original clipboard could not be read, so the transcript replaces it.
     let unsaved = previous.is_none();
     restore_after_paste(previous, transcript, &mut selection, false);
     let submitted = if press_enter && !terminal {
@@ -540,7 +551,7 @@ pub fn deliver_guarded_until(
         "Pasted"
     };
     Ok(if unsaved {
-        format!("{message} · clipboard not restored")
+        format!("{message} · replaced what you had copied")
     } else {
         message.to_owned()
     })

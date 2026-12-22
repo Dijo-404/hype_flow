@@ -33,4 +33,5 @@ anomaly_threshold = 3.0
 spoken_commands = false
 remove_restarts = false
 format_numbers = false
+fix_grammar = false
 capitalize_after_filler = false

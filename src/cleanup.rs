@@ -15,7 +15,6 @@ static COMMON_WORDS: LazyLock<HashSet<&'static str>> =
 
 pub const DEFAULT_FILTERS: &str = "um, uh, erm, umm, uhh";
 
-// Python regex uses alphanumerics and underscore for \w, omitting combining marks.
 const WORD: &str = r"[\p{L}\p{N}_]";
 const EDGE: &str = r"[\p{L}\p{N}_'’\-]";
 const SPACE: &str = r"[\p{White_Space}\x1c-\x1f]";
@@ -27,7 +26,7 @@ static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{L}").unwrap())
 static ALNUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").unwrap());
 static TITLECASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Lt}").unwrap());
 
-static PROTECTED: LazyLock<FancyRegex> = LazyLock::new(|| {
+pub(crate) static PROTECTED: LazyLock<FancyRegex> = LazyLock::new(|| {
     FancyRegex::new(&format!(
         r#"https?://[^{s}]+|www\.[^{s}]+|[\p{{L}}\p{{N}}_.+-]+@[\p{{L}}\p{{N}}_.-]+\.[A-Za-z]{{2,}}|`[^`\n]*`|"[^"\n]*"|(?<!{WORD})'[^'\n]*'(?!{WORD})"#,
         s = &SPACE[1..SPACE.len() - 1]
@@ -42,7 +41,6 @@ static HORIZONTAL_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+
 static NOISE_TAGS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)<unk>|\[(?:blank_audio|silence|noise|music|inaudible|applause)\]").unwrap()
 });
-// A full stop that starts a word (".NET", ".env") keeps the space before it.
 static PUNCTUATION_SPACES: LazyLock<FancyRegex> =
     LazyLock::new(|| FancyRegex::new(r" +([,;:!?]|\.(?![\p{L}\p{N}]))").unwrap());
 
@@ -58,7 +56,8 @@ pub(crate) fn corrections(value: &str) -> Result<Vec<(String, String)>> {
             continue;
         }
         let number = line_number + 1;
-        let message = || format!("Correction line {number}: use heard words => replacement");
+        let message =
+            || format!("Correction line {number} needs this form: what it typed => what you said");
         let (source, target) = line.split_once("=>").with_context(message)?;
         let source = normalize_spaces(source);
         let target = normalize_spaces(target);
@@ -84,7 +83,7 @@ pub(crate) fn corrections(value: &str) -> Result<Vec<(String, String)>> {
     Ok(result)
 }
 
-fn pattern<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
+pub(crate) fn pattern<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
     let mut values: Vec<_> = values.collect();
     if values.is_empty() {
         return None;
@@ -131,28 +130,41 @@ fn edit_matches(
 struct Replacements {
     pattern: FancyRegex,
     values: HashMap<String, String>,
+    learned: bool,
 }
 
 impl Replacements {
-    fn new(pairs: &[(String, String)]) -> Result<Option<Self>> {
-        let Some(pattern) = pattern(pairs.iter().map(|(key, _)| key.as_str())) else {
+    fn new(pairs: &[(String, String)], learned: bool) -> Result<Option<Self>> {
+        let Some(mut pattern) = pattern(pairs.iter().map(|(key, _)| key.as_str())) else {
             return Ok(None);
         };
+        if learned {
+            pattern = format!(r"(?<![/@\\.]){pattern}(?![/@\\]|\.{WORD}|[^“”\n]*”)");
+        }
         Ok(Some(Self {
             pattern: FancyRegex::new(&pattern)?,
             values: pairs.iter().cloned().collect(),
+            learned,
         }))
     }
 
     fn apply(&self, text: &str) -> Result<String> {
         edit_matches(text, &self.pattern, |matched, output| {
             let key = casefold(&normalize_spaces(matched));
-            // The pattern also lets "i" match "ı", which case folding keeps apart.
-            output.push_str(
-                self.values
-                    .get(key.as_str())
-                    .map_or(matched, String::as_str),
-            );
+            let value = self
+                .values
+                .get(key.as_str())
+                .map_or(matched, String::as_str);
+            let before = output.trim_end_matches(' ');
+            if self.learned
+                && (before.is_empty() || before.ends_with(['.', '!', '?', '\n']))
+                && matched.starts_with(char::is_uppercase)
+                && !value.contains(char::is_uppercase)
+            {
+                output.push_str(&uppercase_first(value));
+            } else {
+                output.push_str(value);
+            }
             Ok(())
         })
     }
@@ -166,15 +178,15 @@ fn alnum(character: char) -> bool {
     character.is_ascii_alphanumeric() || !character.is_ascii() && matches_char(&ALNUM, character)
 }
 
-fn key(word: &str) -> String {
+pub(crate) fn key(word: &str) -> String {
     casefold(word)
         .chars()
         .filter(|&character| alnum(character))
         .collect()
 }
 
-fn soundex(word: &str) -> [u8; 4] {
-    let code = |letter| match letter {
+fn sound_code(letter: u8) -> u8 {
+    match letter.to_ascii_lowercase() {
         b'b' | b'f' | b'p' | b'v' => b'1',
         b'c' | b'g' | b'j' | b'k' | b'q' | b's' | b'x' | b'z' => b'2',
         b'd' | b't' => b'3',
@@ -182,20 +194,16 @@ fn soundex(word: &str) -> [u8; 4] {
         b'm' | b'n' => b'5',
         b'r' => b'6',
         _ => 0,
-    };
-    let mut bytes = word.bytes().map(|byte| byte.to_ascii_lowercase());
-    let first = bytes.next().unwrap();
-    let mut result = [first.to_ascii_uppercase(), b'0', b'0', b'0'];
-    let mut previous = code(first);
-    let mut length = 1;
-    for letter in bytes {
-        let current = code(letter);
+    }
+}
+
+pub(crate) fn sound_codes(word: &str) -> Vec<u8> {
+    let mut previous = 0;
+    let mut result = Vec::new();
+    for letter in word.bytes() {
+        let current = sound_code(letter);
         if current != 0 && current != previous {
-            result[length] = current;
-            length += 1;
-            if length == result.len() {
-                break;
-            }
+            result.push(current);
         }
         if !matches!(letter, b'h' | b'w') {
             previous = current;
@@ -204,7 +212,18 @@ fn soundex(word: &str) -> [u8; 4] {
     result
 }
 
-fn distance(first: &str, second: &str) -> usize {
+fn soundex(word: &str) -> [u8; 4] {
+    let first = word.as_bytes()[0];
+    let mut result = [first.to_ascii_uppercase(), b'0', b'0', b'0'];
+    let codes = sound_codes(word);
+    let rest = codes.iter().skip(usize::from(sound_code(first) != 0));
+    for (slot, code) in result[1..].iter_mut().zip(rest) {
+        *slot = *code;
+    }
+    result
+}
+
+pub(crate) fn distance(first: &str, second: &str) -> usize {
     let mut row: Vec<_> = (0..=second.len()).collect();
     for (index, left) in first.bytes().enumerate() {
         let mut diagonal = row[0];
@@ -226,7 +245,6 @@ struct FuzzyKey<'a> {
     sound: Option<[u8; 4]>,
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) fn is_common_word(word: &str) -> bool {
     COMMON_WORDS.contains(word.to_lowercase().as_str())
 }
@@ -234,7 +252,6 @@ pub(crate) fn is_common_word(word: &str) -> bool {
 fn fuzzy_keys(vocabulary: &[(String, String)]) -> Vec<FuzzyKey<'_>> {
     let mut keys = Vec::new();
     for (_, word) in vocabulary {
-        // A key drops edge symbols, so "C#" would claim every "c"; exact matching covers these.
         if edges(word) != ("", "") {
             continue;
         }
@@ -242,7 +259,6 @@ fn fuzzy_keys(vocabulary: &[(String, String)]) -> Vec<FuzzyKey<'_>> {
         let expanded = key(&word.replace('&', " and "));
         let alternate = (expanded != first).then_some(expanded);
         for value in [Some(first), alternate].into_iter().flatten() {
-            // Very short keys ("rd" from R&D) are ordinary words.
             if value.len() >= 3 && value.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
                 keys.push(FuzzyKey {
                     sound: value
@@ -262,7 +278,6 @@ fn consonants(value: &str) -> String {
     let mut result = String::new();
     let mut letters = value.chars().peekable();
     while let Some(letter) = letters.next() {
-        // A soft c sounds like s, as in Vercel and Versal.
         let soft = letter == 'c' && letters.peek().is_some_and(|next| "eiy".contains(*next));
         let letter = if soft { 's' } else { letter };
         if !"aeiouhw".contains(letter) && !result.ends_with(letter) {
@@ -305,7 +320,6 @@ fn closest<'a>(
         }
         let score = distance(candidate, &key.key) as f64 / longest as f64;
         let same_sound = sound.is_some() && sound == key.sound;
-        // Vowel-heavy names such as Shunade/Sinead share a consonant skeleton.
         let name_match =
             same_sound && consonants(candidate) == consonants(&key.key) && score <= 0.6;
         if score <= tolerance || same_sound && score <= 0.25 || name_match {
@@ -318,7 +332,7 @@ fn closest<'a>(
     (matches.len() == 1).then(|| matches.into_iter().next().unwrap())
 }
 
-fn edges(word: &str) -> (&str, &str) {
+pub(crate) fn edges(word: &str) -> (&str, &str) {
     let first = word.trim_start_matches(|character| !alnum(character));
     let last = first.trim_end_matches(|character| !alnum(character));
     (&word[..word.len() - first.len()], &first[last.len()..])
@@ -412,7 +426,6 @@ fn near_misses(
 }
 
 fn remove_repetitions(text: &str) -> Result<String> {
-    // Python's case-insensitive backreferences compare simple lowercase characters.
     let mut lowered = String::with_capacity(text.len());
     let mut offsets = Vec::with_capacity(text.len() + 1);
     for (offset, character) in text.char_indices() {
@@ -472,19 +485,21 @@ fn vocabulary_echo(text: &str, vocabulary: &[(String, String)]) -> bool {
     matched >= 3 && covered * 4 >= words.len() * 3
 }
 
-/// Patterns built from the settings' word lists.
 struct Compiled {
     blocked: Vec<String>,
     vocabulary_rules: Option<Replacements>,
     replacements: Option<Replacements>,
+    learned_rules: Option<Replacements>,
     filters: Option<FancyRegex>,
 }
 
-type CompiledKey = (String, String, String, bool, bool);
+type CompiledKey = (String, String, String, bool, bool, Vec<(String, String)>);
 
-/// Long word lists take tens of milliseconds to compile, so reuse the last
-/// build until a setting it depends on changes.
-fn compiled(values: &Config, vocabulary: &[(String, String)]) -> Result<Arc<Compiled>> {
+fn compiled(
+    values: &Config,
+    vocabulary: &[(String, String)],
+    learned: &[(String, String)],
+) -> Result<Arc<Compiled>> {
     static CACHE: Mutex<Option<(CompiledKey, Arc<Compiled>)>> = Mutex::new(None);
     let key = (
         values.prompt.clone(),
@@ -492,6 +507,7 @@ fn compiled(values: &Config, vocabulary: &[(String, String)]) -> Result<Arc<Comp
         values.blocked_words.clone(),
         values.auto_correct,
         values.filter_words,
+        learned.to_vec(),
     );
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((cached, compiled)) = &*cache
@@ -503,12 +519,17 @@ fn compiled(values: &Config, vocabulary: &[(String, String)]) -> Result<Arc<Comp
     let blocked = terms(&values.blocked_words)?;
     let vocabulary_rules = values
         .auto_correct
-        .then(|| Replacements::new(vocabulary))
+        .then(|| Replacements::new(vocabulary, false))
         .transpose()?
         .flatten();
     let replacements = values
         .auto_correct
-        .then(|| Replacements::new(&rules))
+        .then(|| Replacements::new(&rules, false))
+        .transpose()?
+        .flatten();
+    let learned_rules = values
+        .auto_correct
+        .then(|| Replacements::new(learned, true))
         .transpose()?
         .flatten();
     let filters = if values.filter_words
@@ -524,6 +545,7 @@ fn compiled(values: &Config, vocabulary: &[(String, String)]) -> Result<Arc<Comp
         blocked,
         vocabulary_rules,
         replacements,
+        learned_rules,
         filters,
     });
     *cache = Some((key, compiled.clone()));
@@ -531,14 +553,14 @@ fn compiled(values: &Config, vocabulary: &[(String, String)]) -> Result<Arc<Comp
 }
 
 pub fn process(text: &str, values: &Config) -> Result<String> {
-    process_with_confidence(text, values, &[])
+    process_with_confidence(text, values, &[], &[])
 }
 
-/// Missing or ambiguous confidence never authorizes a guessed spelling change.
 pub fn process_with_confidence(
     text: &str,
     values: &Config,
     words: &[crate::backend::WordConfidence],
+    learned: &[(String, String)],
 ) -> Result<String> {
     if values.spoken_commands
         && let Some(command) = crate::text_processing::whole_command(text)
@@ -578,11 +600,12 @@ pub fn process_with_confidence(
     {
         return Ok(String::new());
     }
-    let compiled = compiled(values, &vocabulary)?;
+    let compiled = compiled(values, &vocabulary, learned)?;
     let Compiled {
         blocked,
         vocabulary_rules,
         replacements,
+        learned_rules,
         filters,
     } = &*compiled;
     let fuzzy = values.fuzzy_vocabulary.then(|| fuzzy_keys(&vocabulary));
@@ -598,19 +621,15 @@ pub fn process_with_confidence(
     };
     let mut removed = false;
     let mut plain = |segment: &str| -> Result<String> {
-        // Stages that rebuild text from words drop the spaces joining it to a protected span.
         let body = segment.trim_matches(whitespace);
         let start = segment.len() - segment.trim_start_matches(whitespace).len();
         let mut text = NOISE_TAGS.replace_all(body, " ").into_owned();
         if values.remove_restarts {
             text = crate::restarts::collapse_restarts(&text);
         }
-        // Resolve spoken punctuation before number grammars can consume its words.
         if values.spoken_commands {
             text = crate::text_processing::spoken_punctuation(&text);
         }
-        // Drop a filler between number words first, or "twenty um five" reads as two
-        // numbers. Other fillers wait, so corrections such as "uh huh => yes" still match.
         if values.format_numbers
             && let Some(filters) = &filters
         {
@@ -647,6 +666,9 @@ pub fn process_with_confidence(
             text = replacements.apply(&text)?;
         }
         if let Some(replacements) = &replacements {
+            text = replacements.apply(&text)?;
+        }
+        if let Some(replacements) = &learned_rules {
             text = replacements.apply(&text)?;
         }
         if let Some(keys) = &fuzzy
@@ -771,7 +793,6 @@ mod product_tests {
             ..Config::default()
         };
         assert_eq!(process("foo um", &values).unwrap(), "bar");
-        // One key field per step, so a field missing from the key fails its own step.
         values.corrections = "foo => baz".into();
         assert_eq!(process("foo um", &values).unwrap(), "baz");
         values.blocked_words = "baz".into();
@@ -782,6 +803,44 @@ mod product_tests {
         assert_eq!(process("kubernetes", &values).unwrap(), "Kubernetes");
         values.auto_correct = false;
         assert_eq!(process("kubernetes", &values).unwrap(), "kubernetes");
+    }
+    #[test]
+    fn learned_rules_follow_user_rules_and_keep_protected_text() {
+        let values = Config {
+            corrections: "one => neerie".into(),
+            ..Config::default()
+        };
+        let learned = [("near e".into(), "niri".into())];
+        let text = "Near e, `near e`, \"near e\", https://near.e/near and one.";
+        assert_eq!(
+            process_with_confidence(text, &values, &[], &learned).unwrap(),
+            "Niri, `near e`, \"near e\", https://near.e/near and neerie."
+        );
+        let learned = [("web hook".into(), "webhook".into())];
+        for (text, wanted) in [
+            (
+                "It failed. Web hook is down.",
+                "It failed. Webhook is down.",
+            ),
+            ("The Web hook is down.", "The webhook is down."),
+        ] {
+            assert_eq!(
+                process_with_confidence(text, &values, &[], &learned).unwrap(),
+                wanted
+            );
+        }
+        let learned = [("neerie".into(), "niri".into())];
+        for text in [
+            "Open neerie.toml",
+            "Ask @neerie",
+            "See /home/neerie/notes",
+            "Say “the neerie quote” aloud",
+        ] {
+            assert_eq!(
+                process_with_confidence(text, &values, &[], &learned).unwrap(),
+                text
+            );
+        }
     }
     #[test]
     fn confidence_only_permits_low_confidence_unambiguous_words() {
@@ -799,17 +858,17 @@ mod product_tests {
             duration_is_reliable: false,
         };
         assert_eq!(
-            process_with_confidence("Shunade", &values, &[word.clone()]).unwrap(),
+            process_with_confidence("Shunade", &values, &[word.clone()], &[]).unwrap(),
             "Shunade"
         );
         word.min_log_probability = -2.0;
         assert_eq!(
-            process_with_confidence("Shunade Shunade", &values, std::slice::from_ref(&word))
+            process_with_confidence("Shunade Shunade", &values, std::slice::from_ref(&word), &[])
                 .unwrap(),
             "Shunade Shunade"
         );
         assert_eq!(
-            process_with_confidence("Shunade", &values, &[word]).unwrap(),
+            process_with_confidence("Shunade", &values, &[word], &[]).unwrap(),
             "Sinead"
         );
         assert_eq!(process("Shunade", &values).unwrap(), "Shunade");

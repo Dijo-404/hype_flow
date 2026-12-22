@@ -1,6 +1,7 @@
 use hype_flow::audio::Recorder;
 use hype_flow::backend::{Engine, MAX_SECONDS, RATE, read_wav, wav_bytes};
 use hype_flow::config::Config;
+use hype_flow::learned::Learned;
 use hype_flow::process::run_command;
 use hype_flow::setup::MODEL_FILES;
 use std::fs;
@@ -44,7 +45,6 @@ fn events(temp: &TempDir) -> UnixDatagram {
 fn event(events: &UnixDatagram) -> String {
     let mut buffer = [0; 4096];
     let length = loop {
-        // A read timeout disables SA_RESTART, so a child exiting in another test can interrupt this.
         match events.recv(&mut buffer) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             result => break result.unwrap(),
@@ -322,14 +322,17 @@ fn worker_flags_use_private_vocabulary_and_remove_it_on_stop() {
         r#"
 assert sys.argv[2] == '3'
 args = sys.argv[3:]
+provider = args.index('--provider')
+assert args[provider + 1] == f"cpu:{root / 'model/setup-session.cfg'}"
+del args[provider:provider + 2]
 assert args[:12] == ['--warmup', '--normalize-gain', '--blank-penalty', '0', '--max-active-paths', '4', '--vad-threshold', '0.3', '--vad-min-silence', '0.45', '--max-piece-seconds', '15']
 assert args[12] == '--hotwords'
 hotwords = pathlib.Path(args[13])
-assert hotwords.read_text() == 'Niri\nniri'
 assert hotwords.stat().st_mode & 0o777 == 0o600
 assert args[14:] == ['1.8', '--vad', str(root / 'silero_vad.onnx'),
                         '--denoise', str(root / 'gtcrn_simple.onnx')]
 event(str(hotwords))
+event(hotwords.read_text())
 send({'ready': True})
 read_pcm()
 "#
@@ -342,19 +345,101 @@ read_pcm()
     config.boost_score = 1.8;
     config.cut_silence = true;
     config.noise_suppression = true;
-    for file in ["model/bpe.vocab", "silero_vad.onnx", "gtcrn_simple.onnx"] {
+    for file in [
+        "model/bpe.vocab",
+        "model/setup-session.cfg",
+        "silero_vad.onnx",
+        "gtcrn_simple.onnx",
+    ] {
         fs::write(temp.path().join(file), "fixture").unwrap();
     }
-    let engine = Engine::new(config, temp.path().to_owned());
+    let words = temp.path().join("learned.json");
+    fs::write(
+        &words,
+        r#"[{"word":"Grafana","votes":2,"last_day":1,"blocked":false,"heard":{}}]"#,
+    )
+    .unwrap();
+    let learned = Arc::new(Learned::load(words));
+    let engine = Engine::new(config, temp.path().to_owned()).with_learned(learned.clone());
     let events = events(&temp);
     engine.ensure().unwrap_or_else(|error| {
         let log = fs::read_to_string(temp.path().join("backend.log")).unwrap_or_default();
         panic!("{error:#}\n{log}");
     });
+    let boosted = event(&events);
+    assert!(Path::new(&boosted).is_file());
+    assert_eq!(event(&events), "Niri\nniri\nGrafana\ngrafana");
+    learned.remove("Grafana").unwrap();
+    engine.ensure().unwrap();
+    assert!(!Path::new(&boosted).exists());
     let hotwords = event(&events);
-    assert!(Path::new(&hotwords).is_file());
+    assert_eq!(event(&events), "Niri\nniri");
     engine.stop();
     assert!(!Path::new(&hotwords).exists());
+}
+
+#[test]
+fn grammar_edits_apply_and_slow_or_broken_checks_never_cost_a_dictation() {
+    let script = format!(
+        "{WORKER_SETUP}\n{}",
+        r#"
+grammar = '--grammar' in sys.argv
+send({'ready': True})
+while head := sys.stdin.buffer.read(4):
+    size, = struct.unpack('<I', head)
+    if size < 1 << 31:
+        sys.stdin.buffer.read(size * 2)
+        send({'text': 'heard'})
+        continue
+    assert grammar
+    text = sys.stdin.buffer.read(size - (1 << 31)).decode()
+    if 'late' in text:
+        time.sleep(.3)
+    if 'crash' in text:
+        sys.exit(1)
+    if 'slow' in text:
+        time.sleep(.4)
+    send({'edits': [[3, 5, 'goes', '$TRANSFORM_VERB_VB_VBZ']]})
+"#
+    );
+    let (temp, mut config) = fake_config(&script);
+    config.fix_grammar = true;
+    let engine = Engine::new(config, temp.path().to_owned());
+    let fix = |text: &str| engine.fix_grammar(text.into(), &|| false);
+    engine.ensure().unwrap();
+    assert_eq!(fix("He go to school."), "He go to school.");
+    engine.stop();
+    engine.prepare();
+
+    let grammar = temp.path().join("og-gector-bert-en-int8");
+    fs::create_dir(&grammar).unwrap();
+    for file in [
+        "NOTICE",
+        "labels.json",
+        "vocab.txt",
+        "verb-form-vocab.txt",
+        "model.int8.onnx",
+    ] {
+        fs::write(grammar.join(file), "fixture").unwrap();
+    }
+    engine.ensure().unwrap();
+    assert_eq!(fix("He go to school."), "He goes to school.");
+    assert_eq!(fix("He go"), "He go");
+
+    let started = Instant::now();
+    assert_eq!(fix("He go to a slow school."), "He go to a slow school.");
+    assert!(started.elapsed() < Duration::from_millis(390));
+    assert_eq!(engine.transcribe(&[1, 0]).unwrap(), "heard");
+    assert_eq!(fix("He go to school."), "He goes to school.");
+
+    for _ in 0..20 {
+        assert_eq!(fix("He go and crash it."), "He go and crash it.");
+        engine.ensure().unwrap();
+        assert_eq!(engine.transcribe(&[1, 0]).unwrap(), "heard");
+    }
+    assert_eq!(fix("He go in a late crash."), "He go in a late crash.");
+    engine.ensure().unwrap();
+    assert_eq!(engine.transcribe(&[1, 0]).unwrap(), "heard");
 }
 
 #[test]
@@ -404,7 +489,6 @@ read_pcm()
 
 #[test]
 fn sandbox_probe_success_is_reused_and_failure_is_retried() {
-    // A subprocess isolates the fake bwrap and the process-wide probe result.
     if std::env::var_os("HYPE_FAKE_BWRAP").is_none() {
         let bin = TempDir::new().unwrap();
         executable(
@@ -753,7 +837,7 @@ while (payload := read_pcm()) is not None:
     let engine = Arc::new(engine);
     let (tx, rx) = mpsc::channel();
     let spool = temp.path().join("recording.pcm");
-    let recorder = Recorder::start_eager_spooled(
+    let recorder = Recorder::start_eager(
         "auto",
         false,
         move |_, duration| {
@@ -767,13 +851,12 @@ while (payload := read_pcm()) is not None:
     .unwrap();
     wait_for_file(&Path::new(&capture_root).join("captured"));
     while rx.recv_timeout(Duration::from_secs(5)).unwrap() < 7.0 {}
-    // The capture process withheld its last second until inference finished.
     assert_eq!(
         fs::metadata(temp.path().join("received")).unwrap().len(),
         (5 * RATE * 2) as u64
     );
     let (tail, committed, recorded) = recorder.stop_eager(|| {}).unwrap();
-    assert_eq!(committed, "piece");
+    assert_eq!(committed.text, "piece");
     assert_eq!(recorded, 7 * RATE * 2);
     let mut combined = fs::read(temp.path().join("received")).unwrap();
     combined.extend(tail);
@@ -802,7 +885,7 @@ else:
     let (blocked_root, blocked) = fake_engine(&script);
     let blocked = Arc::new(blocked);
     let recorder =
-        Recorder::start_eager("long", false, |_, _| {}, || {}, blocked.clone(), 5).unwrap();
+        Recorder::start_eager("long", false, |_, _| {}, || {}, blocked.clone(), 5, None).unwrap();
     wait_for_file(&blocked_root.path().join("blocked"));
     let began = Instant::now();
     recorder.cancel_eager();

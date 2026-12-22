@@ -1,21 +1,25 @@
-use crate::{audio, config::Config, setup};
+use crate::{audio, config::Config, learned::Learned, setup};
 use gtk::{gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
+    sync::Arc,
 };
 
-pub const PAGES: [(&str, &str, &str); 5] = [
+pub const SETUP_MESSAGE: &str = "Download the speech model to get started";
+pub const PAGES: [(&str, &str, &str); 6] = [
     ("general", "General", "preferences-system-symbolic"),
-    ("model", "Speech model", "computer-symbolic"),
+    ("shortcuts", "Shortcuts", "input-keyboard-symbolic"),
     (
         "vocabulary",
         "Vocabulary",
         "accessories-dictionary-symbolic",
     ),
     ("cleanup", "Text cleanup", "edit-clear-symbolic"),
-    ("shortcuts", "Shortcuts", "input-keyboard-symbolic"),
+    ("model", "Speech model", "audio-input-microphone-symbolic"),
+    ("advanced", "Advanced", "emblem-system-symbolic"),
 ];
 
 pub struct ShortcutCapture {
@@ -56,7 +60,6 @@ impl ShortcutCapture {
                     .and_then(|native| native.surface())
                     .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
                 {
-                    // Let an existing global shortcut reach the capture control instead of starting dictation.
                     surface.inhibit_system_shortcuts(None::<gdk::Event>);
                     *capture.surface.borrow_mut() = Some(surface);
                 }
@@ -87,7 +90,7 @@ impl ShortcutCapture {
         if let Some(surface) = self.surface.borrow_mut().take() {
             surface.restore_system_shortcuts();
         }
-        self.label(&self.value.borrow().replace('+', " + "));
+        self.label(&shortcut_label(&self.value.borrow()));
     }
 
     fn key_pressed(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
@@ -129,7 +132,7 @@ impl ShortcutCapture {
             return true;
         }
         if parts.is_empty() {
-            self.label("Hold a modifier + key…");
+            self.label("Add Ctrl, Alt or Super");
             return true;
         }
         if let Some(key) = key.to_lower().name() {
@@ -155,11 +158,28 @@ impl Drop for ShortcutCapture {
     }
 }
 
-/// Turns one misheard word into a correction rule. Save changes stores it.
-fn fix_word(group: &gtk::Box, rules: &gtk::TextBuffer) {
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    body.add_css_class("panel-body");
-    let note = label("Add a correction for a word that came out wrong.", "muted");
+fn shortcut_label(shortcut: &str) -> String {
+    let parts: Vec<_> = shortcut
+        .split('+')
+        .map(|part| match part {
+            "Mod" => "Super".into(),
+            key if key.len() == 1 => key.to_uppercase(),
+            key => key.into(),
+        })
+        .collect();
+    parts.join(" + ")
+}
+
+fn fix_word(group: &gtk::Box, rules: &gtk::TextBuffer, enabled: &gtk::Switch) {
+    let hint = |enabled: &gtk::Switch| {
+        if enabled.is_active() {
+            "If a word keeps coming out wrong, add it here."
+        } else {
+            "Turn on “Use my words and corrections” in Advanced to add words here."
+        }
+    };
+    let body = panel_body(group);
+    let note = label(hint(enabled), "muted");
     body.append(&note);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let entry = |hint: &str| {
@@ -173,10 +193,20 @@ fn fix_word(group: &gtk::Box, rules: &gtk::TextBuffer) {
     };
     let heard = entry("What it typed");
     let wanted = entry("What you said");
-    let add = gtk::Button::with_label("Add correction");
+    let add = gtk::Button::with_label("Add");
     line.append(&add);
     body.append(&line);
-    group.append(&body);
+    enabled
+        .bind_property("active", &line, "sensitive")
+        .sync_create()
+        .build();
+    {
+        let note = note.clone();
+        enabled.connect_active_notify(move |enabled| {
+            note.set_text(hint(enabled));
+            note.remove_css_class("error");
+        });
+    }
     {
         let add = add.clone();
         wanted.connect_activate(move |_| add.emit_clicked());
@@ -189,15 +219,20 @@ fn fix_word(group: &gtk::Box, rules: &gtk::TextBuffer) {
                 let word = heard.text();
                 let word = word.trim();
                 note.set_text(&if crate::cleanup::is_common_word(word) {
-                    format!("Added, but “{word}” is an everyday word and will always change. Choose Save changes to apply.")
+                    format!("Added. “{word}” is an everyday word, so it will change every time. Save changes to use it.")
                 } else {
-                    "Added. Choose Save changes to apply.".into()
+                    "Added. Save changes to use it. To change or remove it, open Advanced.".into()
                 });
+                note.remove_css_class("error");
                 rules.set_text(&updated);
                 heard.set_text("");
                 wanted.set_text("");
+                heard.grab_focus();
             }
-            Err(error) => note.set_text(&format!("{error:#}")),
+            Err(error) => {
+                note.set_text(&format!("{error:#}"));
+                note.add_css_class("error");
+            }
         }
     });
 }
@@ -206,13 +241,100 @@ fn add_correction(rules: &str, heard: &str, wanted: &str) -> anyhow::Result<Stri
     let (heard, wanted) = (heard.trim(), wanted.trim());
     anyhow::ensure!(
         !heard.is_empty() && !wanted.is_empty() && !heard.contains("=>"),
-        "Fill in both what it typed and what you said."
+        "Fill in both boxes."
+    );
+    anyhow::ensure!(
+        !rules
+            .lines()
+            .filter_map(|line| line.split_once("=>"))
+            .any(|(known, _)| known.trim().to_lowercase() == heard.to_lowercase()),
+        "You already have a correction for “{heard}”."
     );
     let rules = rules.trim_end();
     let separator = if rules.is_empty() { "" } else { "\n" };
     let updated = format!("{rules}{separator}{heard} => {wanted}");
     crate::cleanup::corrections(&updated)?;
     Ok(updated)
+}
+
+fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::Switch {
+    fn fill(list: &gtk::Box, learned: &Arc<Learned>) {
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        let words = learned.active();
+        if words.is_empty() {
+            let note = label(
+                if learned.damaged() {
+                    "Saved words could not be read, so learning is off. Forget all starts again."
+                } else {
+                    "Nothing learned yet."
+                },
+                "muted",
+            );
+            note.add_css_class("panel-body");
+            list.append(&note);
+        }
+        for term in words {
+            let heard = term.heard_as();
+            let detail = if heard.is_empty() {
+                "Saved. Needs “Listen for my words” in Advanced.".into()
+            } else {
+                format!("Heard as: {}", heard.join(", "))
+            };
+            let remove = action_button();
+            remove.set_label("Remove");
+            setting(list, &term.word, &detail, &remove);
+            remove.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Remove {}",
+                term.word
+            ))]);
+            let (list, learned) = (list.clone(), learned.clone());
+            remove.connect_clicked(move |_| {
+                let result = learned.remove(&term.word);
+                fill(&list, &learned);
+                report(&list, result);
+            });
+        }
+        if learned.is_empty() {
+            return;
+        }
+        let forget = action_button();
+        forget.set_label("Forget all");
+        forget.add_css_class("destructive-action");
+        setting(
+            list,
+            "Forget learned words",
+            "Deletes everything learned so far.",
+            &forget,
+        );
+        let (list, learned) = (list.clone(), learned.clone());
+        forget.connect_clicked(move |_| {
+            let result = learned.forget_all();
+            fill(&list, &learned);
+            report(&list, result);
+        });
+    }
+    fn report(list: &gtk::Box, result: anyhow::Result<()>) {
+        if let Err(error) = result {
+            list.append(&label(
+                &format!("Could not update the saved words: {error:#}"),
+                "muted",
+            ));
+        }
+    }
+    let group = section(page, "Learned words");
+    let switch = gtk::Switch::builder().active(active).build();
+    setting(
+        &group,
+        "Learn from my corrections",
+        "Fix a wrong word in the text you dictated, then copy the text. After three times, Hype Flow fixes it for you. Words are saved only on this computer.",
+        &switch,
+    );
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    group.append(&list);
+    list.connect_map(move |list| fill(list, &learned));
+    switch
 }
 
 #[derive(Clone)]
@@ -237,7 +359,7 @@ impl Control {
                     .text(&buffer.start_iter(), &buffer.end_iter(), true)
                     .as_str()
             ),
-            Self::Number(widget) => json!(widget.value()),
+            Self::Number(widget) => json!((widget.value() * 1e4).round() / 1e4),
             Self::Choice(widget, values) => json!(
                 values
                     .borrow()
@@ -283,12 +405,20 @@ pub struct Home {
     pub download_button: gtk::Button,
     values: RefCell<Config>,
     model_status: gtk::Label,
+    model_detail: gtk::Label,
+    repair_title: gtk::Label,
+    repair_detail: gtk::Label,
+    repair_button: gtk::Button,
+    recent: Vec<(&'static str, &'static str, gtk::Box, gtk::Button)>,
+    recent_group: gtk::Box,
     model_ready: Cell<bool>,
     downloading: Cell<bool>,
+    refreshing: Cell<bool>,
+    invalid: Cell<bool>,
+    confirming: RefCell<HashMap<&'static str, glib::SourceId>>,
     status_dot: gtk::Box,
     sidebar: gtk::Box,
     navigation_labels: Vec<gtk::Label>,
-    rows: Vec<(gtk::Box, gtk::Widget)>,
     compact: Cell<bool>,
     title: gtk::Label,
 }
@@ -309,10 +439,17 @@ fn label(text: &str, class: &str) -> gtk::Label {
 
 fn input_choices(sources: Vec<(String, String)>, keep: &[&str]) -> Vec<(String, String)> {
     let mut choices = vec![("auto".to_string(), "System default".to_string())];
-    choices.extend(sources);
+    choices.extend(sources.into_iter().map(|(id, name)| {
+        let letters: Vec<char> = name.chars().collect();
+        if letters.len() <= 32 {
+            return (id, name);
+        }
+        let (start, end) = (&letters[..12], &letters[letters.len() - 19..]);
+        (id, start.iter().chain(&['…']).chain(end).collect())
+    }));
     for id in keep {
         if !choices.iter().any(|(key, _)| key == id) {
-            choices.push((id.to_string(), format!("{id} (unavailable)")));
+            choices.push((id.to_string(), "Saved microphone (not connected)".into()));
         }
     }
     choices
@@ -327,30 +464,92 @@ fn section(page: &gtk::Box, title: &str) -> gtk::Box {
     group
 }
 
-fn row(group: &gtk::Box, title: &str, detail: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+fn part(panel: &gtk::Box) -> gtk::Box {
+    let part = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    panel.append(&part);
+    part
+}
+
+fn panel_body(group: &gtk::Box) -> gtk::Box {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.add_css_class("setting-row");
+    body.add_css_class("panel-body");
+    group.append(&body);
+    body
+}
+
+fn caption(title: &gtk::Label, detail: &gtk::Label) -> gtk::Box {
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    text.append(title);
+    detail.set_visible(!detail.text().is_empty());
+    text.append(detail);
+    text
+}
+
+fn row(group: &gtk::Box, text: &gtk::Box, control: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.add_css_class("setting-row");
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 3);
     text.set_hexpand(true);
-    text.append(&label(title, "row-title"));
-    if !detail.is_empty() {
-        text.append(&label(detail, "muted"));
-    }
-    row.append(&text);
+    text.set_valign(gtk::Align::Center);
+    row.append(text);
     control.set_valign(gtk::Align::Center);
     control.set_halign(gtk::Align::End);
-    control
-        .as_ref()
-        .update_property(&[gtk::accessible::Property::Label(title)]);
     row.append(control);
     group.append(&row);
     row
+}
+
+fn setting(
+    group: &gtk::Box,
+    title: &str,
+    detail: &str,
+    control: &impl IsA<gtk::Widget>,
+) -> gtk::Box {
+    control
+        .as_ref()
+        .update_property(&[gtk::accessible::Property::Label(title)]);
+    let text = caption(&label(title, ""), &label(detail, "muted"));
+    row(group, &text, control)
+}
+
+fn action_button() -> gtk::Button {
+    gtk::Button::builder().width_request(184).build()
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .chain(chars)
+        .collect()
+}
+
+fn sentences(message: &str) -> String {
+    if !message.contains(" · ") {
+        return message.into();
+    }
+    let parts: Vec<_> = message
+        .split(" · ")
+        .map(|part| format!("{}.", capitalized(part.trim_end_matches('.'))))
+        .collect();
+    parts.join(" ")
+}
+
+fn relabel(button: &gtk::Button, title: &str, text: &str) {
+    button.set_label(text);
+    button.remove_css_class("saved");
+    button.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{title}: {text}"
+    ))]);
 }
 
 impl Home {
     pub fn new(
         app: &gtk::Application,
         values: &Config,
+        learned: Arc<Learned>,
         action: Rc<dyn Fn(&str)>,
         save: Rc<dyn Fn(Config) -> bool>,
     ) -> Rc<Self> {
@@ -382,7 +581,7 @@ impl Home {
         lights.add_css_class("traffic-lights");
         for (name, glyph, description) in [
             ("close", "×", "Close window (Ctrl+W)"),
-            ("zoom", "+", "Zoom"),
+            ("zoom", "+", "Maximize"),
         ] {
             let button = gtk::Button::with_label(glyph);
             button.add_css_class("traffic");
@@ -426,14 +625,13 @@ impl Home {
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
             let image = gtk::Image::from_icon_name(icon);
             image.add_css_class("tile");
-            image.add_css_class(["gray", "blue", "orange", "green", "indigo"][index]);
+            image.add_css_class(["gray", "indigo", "orange", "green", "blue", "graphite"][index]);
             content.append(&image);
             let text = label(title, "");
             navigation_labels.push(text.clone());
             content.append(&text);
             let item = gtk::ListBoxRow::new();
             item.set_tooltip_text(Some(title));
-            // Labels say the same in the wide layout; resize_layout turns tooltips on when compact.
             item.set_has_tooltip(false);
             item.set_child(Some(&content));
             navigation.append(&item);
@@ -442,7 +640,7 @@ impl Home {
         content.set_widget_name("settings-content");
         content.set_hexpand(true);
         shell.append(&content);
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.add_css_class("page-header");
         let title = label("General", "page-title");
         title.set_hexpand(true);
@@ -452,7 +650,7 @@ impl Home {
         status_dot.add_css_class("busy");
         status_dot.set_valign(gtk::Align::Center);
         header.append(&status_dot);
-        let badge = label("On-device", "status-badge");
+        let badge = label("Getting ready", "muted");
         header.append(&badge);
         content.append(&header);
         let stack = gtk::Stack::builder()
@@ -461,253 +659,293 @@ impl Home {
             .vexpand(true)
             .build();
         content.append(&stack);
-        let pages: Vec<gtk::Box> = PAGES
-            .iter()
-            .map(|(name, _, _)| {
-                let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
-                page.add_css_class("settings-page");
-                let scroll = gtk::ScrolledWindow::builder()
-                    .hscrollbar_policy(gtk::PolicyType::Never)
-                    .child(&page)
-                    .build();
-                stack.add_named(&scroll, Some(name));
-                page
-            })
-            .collect();
+        let [
+            general,
+            shortcut_page,
+            vocabulary,
+            cleanup,
+            model_page,
+            advanced,
+        ] = PAGES.map(|(name, _, _)| {
+            let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            page.add_css_class("settings-page");
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&page)
+                .build();
+            stack.add_named(&scroll, Some(name));
+            page
+        });
         let mut controls = Vec::new();
-        let mut rows = Vec::new();
-        let dictation = section(&pages[0], "Dictation");
-        let microphones = section(&pages[0], "Microphone");
-        let feedback = section(&pages[0], "Feedback");
-        let transcription = section(&pages[1], "Transcription");
-        let model_summary = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        model_summary.add_css_class("panel-body");
-        let model_status = label("Checking speech model…", "model-title");
-        model_summary.append(&model_status);
-        model_summary.append(&label(
-            "English dictation runs entirely on this device.",
+        let mut dependents: Vec<(&str, gtk::Widget)> = Vec::new();
+        let dictation = section(&general, "Dictation");
+        let audio_panel = section(&general, "Microphone and sound");
+        let (microphone, sound) = (part(&audio_panel), part(&audio_panel));
+        let recent_group = section(&general, "Recent dictations");
+        let shortcuts = section(&shortcut_page, "Keyboard shortcuts");
+        shortcut_page.append(&label(
+            "You can also click the floating bar to finish, or right-click it to cancel.",
             "muted",
         ));
-        transcription.append(&model_summary);
-        let download_button = gtk::Button::with_label("Install selected model");
-        download_button.set_halign(gtk::Align::End);
-        download_button.set_valign(gtk::Align::Center);
-        {
-            let action = action.clone();
-            download_button.connect_clicked(move |_| action("download"));
-        }
-        let processing = section(&pages[1], "Audio processing");
-        let memory = section(&pages[1], "Memory");
-        let fixes = section(&pages[2], "Fix a word");
-        let vocabulary = section(&pages[2], "Custom vocabulary");
-        let near = section(&pages[2], "Near-miss correction");
-        let corrections = section(&pages[3], "Auto-correction");
-        let filters = section(&pages[3], "Word filters");
-        let repetitions = section(&pages[3], "Repetitions");
+        let niri = section(&shortcut_page, "Desktop setup");
+        let words = section(&vocabulary, "Your words");
+        let fixes = section(&vocabulary, "Fix a word");
+        let learning = learned_words(&vocabulary, learned, values.learn_words);
+        controls.push(("learn_words".into(), Control::Switch(learning)));
+        let fillers = section(&cleanup, "Filler words");
+        let style = section(&cleanup, "Writing style");
+        let model = section(&model_page, "Model");
+        let memory = section(&model_page, "Memory");
+        let timing = section(&advanced, "Dictation");
+        let recordings = section(&advanced, "Saved recordings");
+        let own_words = section(&advanced, "Vocabulary");
+        let (similar, boosting, rules) = (part(&own_words), part(&own_words), part(&own_words));
+        let editing = section(&advanced, "Text cleanup");
+        let recognition = section(&advanced, "Speech recognition");
+
+        let prompt = gtk::Entry::builder()
+            .text(&values.prompt)
+            .placeholder_text("Priya, ChargeBee, Kubernetes")
+            .build();
+        let prompt_title = "Names and unusual words";
+        prompt.update_property(&[gtk::accessible::Property::Label(prompt_title)]);
+        let body = panel_body(&words);
+        body.append(&caption(
+            &label(prompt_title, ""),
+            &label(
+                "Hype Flow spells these the way you write them. Separate them with commas, up to 100.",
+                "muted",
+            ),
+        ));
+        body.append(&prompt);
+        controls.push(("prompt".into(), Control::Entry(prompt)));
+
         let json = serde_json::to_value(values).expect("valid settings serialize");
         for (key, title, detail, group) in [
             (
                 "paste",
-                "Paste after dictation",
-                "Insert text into the app where you started speaking.",
-                &dictation,
-            ),
-            (
-                "modifier_release_guard",
-                "Wait for shortcut keys to release",
-                "Experimental. Checks accessible keyboards before pasting; falls back to the standard delay.",
+                "Paste the text for me",
+                "It goes where you started speaking. When off, it is only copied.",
                 &dictation,
             ),
             (
                 "trailing_space",
-                "Add a space after pasted text",
-                "Keeps consecutive dictations from running together.",
+                "Add a space at the end",
+                "Keeps one dictation from running into the next.",
                 &dictation,
             ),
             (
                 "press_enter",
                 "Press Enter after pasting",
-                "Sends chat messages. Never sends Enter to terminals.",
+                "Sends chat messages right away. Never used in terminals.",
                 &dictation,
             ),
             (
-                "keep_mic_ready",
-                "Keep microphone ready",
-                "Keeps the microphone open for 30 seconds after dictation, including half a second before your next shortcut.",
-                &microphones,
-            ),
-            (
                 "sounds",
-                "Play start and stop sounds",
-                "The start sound plays once the microphone is live.",
-                &feedback,
+                "Play a sound at start and stop",
+                "Begin speaking after the first sound.",
+                &sound,
             ),
             (
                 "pause_media",
-                "Pause music while dictating",
-                "Pauses only players that are playing, then resumes them.",
-                &feedback,
-            ),
-            (
-                "cut_silence",
-                "Cut silence before recognition",
-                "Removes long pauses with on-device voice detection; keeps padding around speech.",
-                &processing,
-            ),
-            (
-                "noise_suppression",
-                "Suppress background noise",
-                "Not recommended. Made noisy speech less accurate in tests and adds processing time.",
-                &processing,
-            ),
-            (
-                "vocabulary_boosting",
-                "Boost vocabulary during recognition",
-                "Available with Unified. Experimental and can insert unwanted words.",
-                &vocabulary,
+                "Pause music and videos",
+                "They continue when you finish speaking.",
+                &sound,
             ),
             (
                 "fuzzy_vocabulary",
-                "Fix near-miss spellings",
-                "Matches similar spellings and sounds, including split names such as Charge B.",
-                &near,
-            ),
-            (
-                "auto_correct",
-                "Apply saved corrections",
-                "Apply literal rules and preferred vocabulary capitalization.",
-                &corrections,
+                "Fix words that sound like these",
+                "“Charge B” becomes “ChargeBee”.",
+                &words,
             ),
             (
                 "filter_words",
-                "Remove listed words and phrases",
-                "Preserve URLs, email addresses, quoted text and inline code.",
-                &filters,
-            ),
-            (
-                "recover_recordings",
-                "Recover failed recordings",
-                "Opt-in: stores failed and interrupted audio privately; keeps the latest 20. Retry copies text for review.",
-                &memory,
-            ),
-            (
-                "history_enabled",
-                "Keep recent recording history",
-                "Opt-in: stores the latest 20 successful recordings privately for re-transcription.",
-                &memory,
+                "Remove filler words",
+                "Takes out the words listed below.",
+                &fillers,
             ),
             (
                 "spoken_commands",
-                "Spoken punctuation and commands",
-                "Recognize punctuation names and whole-utterance New line, New paragraph and Scratch that.",
-                &repetitions,
-            ),
-            (
-                "remove_restarts",
-                "Remove spoken restarts",
-                "Experimental: removes bounded restarts and editing phrases such as I mean. Original remains recoverable.",
-                &repetitions,
+                "Turn spoken punctuation into symbols",
+                "Say “comma” or “question mark”. Say “new line” on its own for a line break.",
+                &style,
             ),
             (
                 "format_numbers",
-                "Format numbers, money and times",
-                "Conservative English formatting; keeps ordinary phrases such as one of the things unchanged.",
-                &repetitions,
+                "Write numbers as digits",
+                "“Twenty five dollars” becomes “$25”.",
+                &style,
             ),
             (
-                "capitalize_after_filler",
-                "Capitalize after removing a filler",
-                "Capitalize sentence starts while preserving mixed-case identifiers.",
-                &filters,
-            ),
-            (
-                "confidence_filtering",
-                "Protect confidently recognized vocabulary",
-                "Only permit guessed vocabulary corrections on low-confidence words. Missing confidence prevents guessing.",
-                &near,
-            ),
-            (
-                "hallucination_filtering",
-                "Filter anomalous recognition",
-                "Experimental: reject improbable token timing and confidence patterns; needs calibration on your speech.",
-                &processing,
-            ),
-            (
-                "soft_speech_retry",
-                "Retry audible empty recognition",
-                "Experimental: retry once when VAD finds nothing but an energy gate detects speech-like input.",
-                &processing,
+                "fix_grammar",
+                "Fix small grammar mistakes",
+                "“He go” becomes “He goes”. Uses about 120 MB more memory while loaded.",
+                &style,
             ),
             (
                 "remove_repetitions",
-                "Remove adjacent repeated words",
-                "Optional: the the becomes the. Leave off to preserve emphasis.",
-                &repetitions,
+                "Remove repeated words",
+                "“The the” becomes “the”.",
+                &style,
+            ),
+            (
+                "keep_mic_ready",
+                "Keep the microphone on for 30 seconds",
+                "Stays on after each dictation so the next one starts faster. It may include half a second from before you press the shortcut.",
+                &timing,
+            ),
+            (
+                "modifier_release_guard",
+                "Wait until I let go of the shortcut",
+                "Try this if pasting triggers other commands. Needs permission to read your keyboard.",
+                &timing,
+            ),
+            (
+                "recover_recordings",
+                "Keep recordings that fail",
+                "Saves the last 20 privately on this computer so you can try again.",
+                &recordings,
+            ),
+            (
+                "history_enabled",
+                "Keep recent recordings",
+                "Saves your last 20 dictations privately on this computer.",
+                &recordings,
+            ),
+            (
+                "confidence_filtering",
+                "Only fix words it was unsure about",
+                "Needs “Fix words that sound like these” in Vocabulary. Words it heard clearly are left alone.",
+                &similar,
+            ),
+            (
+                "vocabulary_boosting",
+                "Listen for my words",
+                "Works only with the most accurate model. May add words you did not say.",
+                &boosting,
+            ),
+            (
+                "auto_correct",
+                "Use my words and corrections",
+                "When off, your corrections and exact spellings are not applied.",
+                &rules,
+            ),
+            (
+                "remove_restarts",
+                "Remove false starts",
+                "When you say “I mean” or start over, keeps only the last version. It can remove words you wanted.",
+                &editing,
+            ),
+            (
+                "capitalize_after_filler",
+                "Fix capitals after removing fillers",
+                "Starts each sentence with a capital letter.",
+                &editing,
+            ),
+            (
+                "cut_silence",
+                "Leave out silence",
+                "Skips quiet gaps before turning speech into text. Best left on.",
+                &recognition,
+            ),
+            (
+                "soft_speech_retry",
+                "Listen again when quiet speech is missed",
+                "Tries once more if there was sound but no words.",
+                &recognition,
+            ),
+            (
+                "hallucination_filtering",
+                "Skip text that looks wrong",
+                "Experimental. Nothing is pasted, but you can still copy the original.",
+                &recognition,
+            ),
+            (
+                "noise_suppression",
+                "Reduce background noise",
+                "Not recommended. It made noisy speech less accurate in tests.",
+                &recognition,
             ),
         ] {
             let switch = gtk::Switch::builder()
                 .active(json[key].as_bool().unwrap_or(false))
                 .build();
-            row(group, title, detail, &switch);
+            setting(group, title, detail, &switch);
+            match key {
+                "press_enter" => dependents.push(("paste", switch.clone().upcast())),
+                "confidence_filtering" => {
+                    dependents.push(("fuzzy_vocabulary", switch.clone().upcast()));
+                }
+                _ => {}
+            }
             controls.push((key.to_string(), Control::Switch(switch)));
         }
+
+        for (key, title, detail, value) in [
+            (
+                "dictation_shortcut",
+                "Dictate",
+                "Starts and finishes a dictation.",
+                &values.dictation_shortcut,
+            ),
+            (
+                "cancel_shortcut",
+                "Cancel",
+                "Throws away what you are saying.",
+                &values.cancel_shortcut,
+            ),
+        ] {
+            let capture = ShortcutCapture::new(title, value);
+            setting(&shortcuts, title, detail, &capture.button);
+            capture.cancel();
+            controls.push((key.into(), Control::Shortcut(capture)));
+        }
+
         let mut sources = input_choices(Vec::new(), &[]);
         if values.input_target != "auto" {
-            // Bare id until the refresh on show knows whether the device is plugged in.
-            sources.push((values.input_target.clone(), values.input_target.clone()));
+            sources.push((values.input_target.clone(), "Saved microphone".into()));
         }
+        let unified = setup::model_spec("unified")
+            .map(|spec| spec.installed_bytes().div_ceil(1_000_000))
+            .unwrap_or_default();
         for (key, title, detail, choices, group) in [
             (
                 "model_variant",
-                "Model to install",
-                "The active model stays in use until installation finishes.",
+                "Which model to use",
+                "English only. Your voice never leaves this computer.",
                 vec![
-                    ("unified".into(), "Unified English INT8 · 663 MB".into()),
-                    (
-                        "low-memory".into(),
-                        "Parakeet 110M TDT INT8 · 136.5 MB".into(),
-                    ),
-                    (
-                        "parakeet-ctc".into(),
-                        "Parakeet 110M CTC INT8 · 131.7 MB".into(),
-                    ),
+                    ("unified".into(), format!("Most accurate · {unified} MB")),
+                    ("low-memory".into(), "Low memory · 137 MB".into()),
+                    ("parakeet-ctc".into(), "Fastest · 132 MB".into()),
                 ],
-                &transcription,
+                &model,
             ),
             (
                 "dictation_mode",
-                "Shortcut behavior",
-                "Hold requires niri press/release bindings. Unsupported compositors keep the existing bindings.",
+                "How Dictate works",
+                "Holding works only if your version of niri supports it.",
                 vec![
                     ("toggle".into(), "Press to start and stop".into()),
-                    ("hold".into(), "Hold to dictate".into()),
+                    ("hold".into(), "Hold while speaking".into()),
                 ],
-                &dictation,
+                &shortcuts,
             ),
-            (
-                "input_target",
-                "Input device",
-                "Used the next time you start dictating.",
-                sources,
-                &microphones,
-            ),
+            ("input_target", "Microphone", "", sources, &microphone),
             (
                 "unload_minutes",
-                "Unload model when idle",
-                "Releases model memory and reloads while you speak.",
+                "Free memory when not in use",
+                "The model loads again when you next speak.",
                 crate::config::UNLOAD_CHOICES
                     .into_iter()
                     .map(|n| {
-                        (
-                            n.to_string(),
-                            if n == crate::config::UNLOAD_AFTER_EACH {
-                                "After each dictation".into()
-                            } else if n == 0 {
-                                "Never".into()
-                            } else {
-                                format!("After {n} minutes")
-                            },
-                        )
+                        let text = match n {
+                            0 => "Never".into(),
+                            1 => "After 1 minute".into(),
+                            60 => "After 1 hour".into(),
+                            crate::config::UNLOAD_AFTER_EACH => "After each dictation".into(),
+                            _ => format!("After {n} minutes"),
+                        };
+                        (n.to_string(), text)
                     })
                     .collect(),
                 &memory,
@@ -730,11 +968,7 @@ impl Home {
                     .position(|(id, _)| id == &current)
                     .unwrap_or(0) as u32,
             );
-            let item = row(group, title, detail, &dropdown);
-            if key == "model_variant" {
-                item.append(&download_button);
-            }
-            rows.push((item, dropdown.clone().upcast()));
+            setting(group, title, detail, &dropdown);
             controls.push((
                 key.to_string(),
                 Control::Choice(
@@ -743,185 +977,192 @@ impl Home {
                 ),
             ));
         }
-        let prompt = gtk::Entry::builder()
-            .text(&values.prompt)
-            .placeholder_text("niri, Hype Flow, project names…")
-            .hexpand(true)
-            .build();
-        let vocabulary_body = gtk::Box::new(gtk::Orientation::Vertical, 3);
-        vocabulary_body.add_css_class("panel-body");
-        let prompt_title = "Names and specialist terms";
-        vocabulary_body.append(&label(prompt_title, "row-title"));
-        vocabulary_body.append(&label("Separate up to 100 entries with commas.", "muted"));
-        prompt.update_property(&[gtk::accessible::Property::Label(prompt_title)]);
-        vocabulary_body.append(&prompt);
-        vocabulary.prepend(&vocabulary_body);
-        controls.push(("prompt".into(), Control::Entry(prompt)));
-        for (key, title, detail, minimum, maximum, step, group) in [
-            (
-                "boost_score",
-                "Vocabulary strength",
-                "Start low. Strong bias can insert words you did not say.",
-                0.5,
-                3.0,
-                0.5,
-                &vocabulary,
-            ),
+
+        let (model_status, model_detail) = (label("", ""), label("", "muted"));
+        let download_button = action_button();
+        download_button.add_css_class("primary");
+        row(
+            &model,
+            &caption(&model_status, &model_detail),
+            &download_button,
+        );
+
+        for (key, title, detail, minimum, maximum, step, group, source) in [
             (
                 "fuzzy_tolerance",
-                "Tolerance",
-                "Higher catches more mishearings but risks replacing real words.",
+                "How loosely to match",
+                "Higher fixes more words, but may change correct ones.",
                 0.05,
                 0.4,
                 0.01,
-                &near,
+                &similar,
+                "fuzzy_vocabulary",
+            ),
+            (
+                "boost_score",
+                "How hard to listen for them",
+                "Higher catches your words more often, but adds more mistakes. Start low.",
+                0.5,
+                3.0,
+                0.5,
+                &boosting,
+                "vocabulary_boosting",
             ),
         ] {
             let spin = gtk::SpinButton::with_range(minimum, maximum, step);
             spin.set_digits(if key == "boost_score" { 1 } else { 2 });
             spin.set_value(json[key].as_f64().unwrap_or(minimum));
-            row(group, title, detail, &spin);
+            setting(group, title, detail, &spin);
+            dependents.push((source, spin.clone().upcast()));
             controls.push((key.to_string(), Control::Number(spin)));
         }
-        for (key, title, detail, group) in [
+
+        for (key, title, detail, group, source) in [
             (
                 "corrections",
-                "Correction rules",
-                "One rule per line: heard words => replacement. Example: open ai => OpenAI",
-                &corrections,
+                "Corrections",
+                "One per line, like: open ai => OpenAI",
+                &rules,
+                "auto_correct",
             ),
             (
                 "blocked_words",
-                "Words and phrases to remove",
-                "Separate entries with commas or new lines. Only list words you want removed.",
-                &filters,
+                "Words to remove",
+                "Separate them with commas.",
+                &fillers,
+                "filter_words",
             ),
         ] {
-            let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            body.add_css_class("panel-body");
-            body.append(&label(detail, "muted"));
+            let body = panel_body(group);
+            body.append(&caption(&label(title, ""), &label(detail, "muted")));
             let editor = gtk::TextView::builder()
                 .wrap_mode(gtk::WrapMode::WordChar)
                 .top_margin(8)
                 .bottom_margin(8)
-                .left_margin(10)
-                .right_margin(10)
+                .left_margin(8)
+                .right_margin(8)
                 .build();
             editor.update_property(&[gtk::accessible::Property::Label(title)]);
             editor
                 .buffer()
                 .set_text(json[key].as_str().unwrap_or_default());
             let scroll = gtk::ScrolledWindow::builder()
-                .min_content_height(100)
+                .min_content_height(72)
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .child(&editor)
                 .build();
             scroll.add_css_class("text-editor");
             body.append(&scroll);
-            group.insert_child_after(&body, group.first_child().as_ref());
+            if key == "corrections"
+                && let Some(enabled) = controls.iter().find_map(|(key, control)| match control {
+                    Control::Switch(switch) if key == source => Some(switch),
+                    _ => None,
+                })
+            {
+                fix_word(&fixes, &editor.buffer(), enabled);
+            }
+            dependents.push((source, scroll.upcast()));
             controls.push((key.to_string(), Control::Text(editor.buffer())));
         }
-        let transcript = section(&pages[0], "Last transcript");
-        if let Some((_, Control::Text(rules))) =
-            controls.iter().find(|(key, _)| key == "corrections")
-        {
-            fix_word(&fixes, rules);
+        for (source, target) in dependents {
+            for (key, control) in &controls {
+                if key == source
+                    && let Control::Switch(switch) = control
+                {
+                    switch
+                        .bind_property("active", &target, "sensitive")
+                        .sync_create()
+                        .build();
+                }
+            }
         }
-        for (title, detail, button_label, name) in [
+
+        let recent = [
+            ("copy-last", "Last dictation", "", "Copy"),
             (
-                "Cleaned transcript",
-                "Recover the last dictation for this session.",
-                "Copy transcript",
-                "copy-last",
-            ),
-            (
-                "Original transcript",
-                "Recognizer output before corrections and filtering.",
-                "Copy original",
                 "copy-raw",
+                "Last dictation, as first heard",
+                "Before Hype Flow cleaned it up.",
+                "Copy",
             ),
             (
-                "Failed recording",
-                "Re-transcribe the latest failed or interrupted recording; copied for review.",
-                "Retry last failed",
                 "retry-last",
+                "Last failed recording",
+                "Turns it into text again and copies it.",
+                "Try again",
             ),
             (
-                "Recent recording",
-                "Re-transcribe the latest retained successful recording; copied for review.",
-                "Retry recent recording",
                 "retry-history",
+                "Last saved recording",
+                "Turns it into text again and copies it.",
+                "Redo",
             ),
             (
-                "Saved recordings",
-                "Delete retained recovery and history audio. Disabling retention does not delete existing files.",
-                "Delete saved recordings",
                 "clear-recordings",
+                "Saved recordings",
+                "Deletes all audio Hype Flow saved on this computer.",
+                "Delete…",
             ),
-        ] {
-            let button = gtk::Button::builder()
-                .label(button_label)
-                .width_request(184)
-                .build();
+        ]
+        .map(|(name, title, detail, text)| {
+            let button = action_button();
+            let row = setting(&recent_group, title, detail, &button);
+            relabel(&button, title, text);
             if name == "clear-recordings" {
                 button.add_css_class("destructive-action");
+                button.connect_has_focus_notify(move |button| {
+                    if !button.has_focus() {
+                        relabel(button, title, text);
+                    }
+                });
             }
             let action = action.clone();
-            button.connect_clicked(move |_| action(name));
-            row(&transcript, title, detail, &button);
-            button.update_property(&[gtk::accessible::Property::Label(button_label)]);
-        }
-        pages[0].append(&label(
-            "Use your Dictate shortcut to start. Press again to finish. Edit bindings in Shortcuts.",
-            "muted",
-        ));
-        pages[3].append(&label("Copy original in General recovers text before cleanup. Your transcript hook receives cleaned text and has 30 seconds; on failure, cleaned text is kept.", "muted"));
-        let shortcuts = section(&pages[4], "Keyboard shortcuts");
-        for (key, title, detail, value) in [
-            (
-                "dictation_shortcut",
-                "Dictate",
-                "Start dictation; press again to finish.",
-                &values.dictation_shortcut,
-            ),
-            (
-                "cancel_shortcut",
-                "Cancel",
-                "Discard the current recording or transcription.",
-                &values.cancel_shortcut,
-            ),
-        ] {
-            let capture = ShortcutCapture::new(title, value);
-            row(&shortcuts, title, detail, &capture.button);
-            // Label after row(), which sets the accessible name to the bare title.
-            capture.cancel();
-            controls.push((key.into(), Control::Shortcut(capture)));
-        }
-        pages[4].append(&label("Click a shortcut, then press the keys you want. Escape cancels. Use Save changes to apply; existing bindings are checked first.", "muted"));
-        let integration = section(&pages[4], "niri integration");
-        let configure = gtk::Button::builder()
-            .label("Configure niri")
-            .width_request(184)
-            .build();
+            button.connect_clicked(move |button| {
+                if name == "clear-recordings" && button.label().as_deref() == Some(text) {
+                    button.grab_focus();
+                    relabel(button, title, "Delete all?");
+                    return;
+                }
+                relabel(button, title, text);
+                action(name);
+            });
+            (name, title, row, button)
+        })
+        .into();
+
+        let configure = action_button();
+        setting(
+            &niri,
+            "Set up niri",
+            "Adds these shortcuts and starts Hype Flow when you log in. Your niri settings are backed up first.",
+            &configure,
+        );
+        configure.set_label("Set up");
         {
             let action = action.clone();
             configure.connect_clicked(move |_| action("shortcuts"));
         }
+        let repair_button = action_button();
+        let (repair_title, repair_detail) = (label("", ""), label("-", "muted"));
         row(
-            &integration,
-            "Desktop shortcuts and autostart",
-            "Validates settings and saves a backup before applying.",
-            &configure,
+            &recognition,
+            &caption(&repair_title, &repair_detail),
+            &repair_button,
         );
-        pages[4].append(&label("The dictation capsule shows microphone levels. Click it to finish, or right-click to cancel.", "muted"));
+        {
+            let action = action.clone();
+            repair_button.connect_clicked(move |_| action("download"));
+        }
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         footer.add_css_class("settings-footer");
-        let status = label("Ready", "muted");
+        let status = label("", "muted");
         status.set_hexpand(true);
+        status.set_lines(2);
+        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         footer.append(&status);
         let save_button = gtk::Button::with_label("Save changes");
         save_button.add_css_class("primary");
-        save_button.set_sensitive(false);
+        save_button.set_valign(gtk::Align::Center);
         footer.append(&save_button);
         content.append(&footer);
         window.set_child(Some(&shell));
@@ -936,12 +1177,20 @@ impl Home {
             download_button,
             values: RefCell::new(values.clone()),
             model_status,
+            model_detail,
+            repair_title,
+            repair_detail,
+            repair_button,
+            recent,
+            recent_group,
             model_ready: Cell::new(false),
             downloading: Cell::new(false),
+            refreshing: Cell::new(false),
+            invalid: Cell::new(false),
+            confirming: RefCell::new(HashMap::new()),
             status_dot,
             sidebar,
             navigation_labels,
-            rows,
             compact: Cell::new(false),
             title,
         });
@@ -956,26 +1205,45 @@ impl Home {
             }
         });
         let weak = Rc::downgrade(&home);
-        let dirty: Rc<dyn Fn()> = Rc::new(move || {
-            if let Some(home) = weak.upgrade() {
-                home.save_button.set_sensitive(true);
-                home.save_button.set_label("Save changes");
-                home.save_button.remove_css_class("saved");
+        let changed: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(home) = weak.upgrade()
+                && !home.refreshing.get()
+            {
+                home.review();
             }
         });
         for (key, control) in &home.controls {
-            let dirty = dirty.clone();
+            let changed = changed.clone();
             if key == "model_variant" {
                 let weak = Rc::downgrade(&home);
                 control.connect_changed(Rc::new(move || {
-                    dirty();
                     if let Some(home) = weak.upgrade() {
-                        home.update_download_button();
+                        home.update_model();
                     }
+                    changed();
                 }));
             } else {
-                control.connect_changed(dirty);
+                control.connect_changed(changed);
             }
+        }
+        {
+            let weak = Rc::downgrade(&home);
+            let (action, save) = (action.clone(), save.clone());
+            home.download_button.connect_clicked(move |_| {
+                let Some(home) = weak.upgrade() else {
+                    return;
+                };
+                let mut values = home.values.borrow().clone();
+                let selected = home.selected_model();
+                if values.model_variant != selected {
+                    values.model_variant = selected;
+                    if !save(values.clone()) {
+                        return;
+                    }
+                    home.saved(values);
+                }
+                action("download");
+            });
         }
         let weak = Rc::downgrade(&home);
         home.save_button.connect_clicked(move |_| {
@@ -986,7 +1254,10 @@ impl Home {
                             home.saved(values);
                         }
                     }
-                    Err(error) => home.feedback(&format!("{error:#}")),
+                    Err(error) => {
+                        home.fail(&format!("{error:#}"));
+                        home.invalid.set(true);
+                    }
                 }
             }
         });
@@ -1037,7 +1308,6 @@ impl Home {
         let weak = Rc::downgrade(&home);
         home.window.connect_show(move |_| {
             let weak = weak.clone();
-            // pw-dump can take seconds, so list microphones off the GTK thread on every open.
             glib::spawn_future_local(async move {
                 if let Ok(sources) = gio::spawn_blocking(audio::sources).await
                     && let Some(home) = weak.upgrade()
@@ -1049,7 +1319,6 @@ impl Home {
         let weak = Rc::downgrade(&home);
         home.window.connect_realize(move |window| {
             let weak = weak.clone();
-            // Fires on the first size and on interactive, tiled and maximized resizes.
             if let Some(surface) = window.surface() {
                 surface.connect_width_notify(move |surface| {
                     if let Some(home) = weak.upgrade() {
@@ -1061,6 +1330,9 @@ impl Home {
         home.navigation
             .select_row(home.navigation.row_at_index(0).as_ref());
         home.update_boosting_controls();
+        home.set_recent(&[]);
+        home.show_save("clean");
+        home.rest();
         home
     }
 
@@ -1091,28 +1363,41 @@ impl Home {
         let choices = input_choices(sources, &[&self.values.borrow().input_target, &selected]);
         let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
         let position = choices.iter().position(|(id, _)| *id == selected);
-        // A refreshed device list is not an edit, so keep the save button as it was.
-        let (sensitive, label) = (self.save_button.is_sensitive(), self.save_button.label());
         *ids.borrow_mut() = choices.iter().map(|(id, _)| id.clone()).collect();
+        self.refreshing.set(true);
         dropdown.set_model(Some(&gtk::StringList::new(&labels)));
         dropdown.set_selected(position.unwrap_or(0) as u32);
-        self.save_button.set_sensitive(sensitive);
-        self.save_button
-            .set_label(label.as_deref().unwrap_or_default());
+        self.refreshing.set(false);
+    }
+
+    fn review(self: &Rc<Self>) {
+        let draft = self.changes();
+        if draft.is_ok() && self.invalid.get() {
+            self.rest();
+        }
+        let differs = draft.map_or(true, |draft| draft != *self.values.borrow());
+        self.show_save(if differs { "unsaved" } else { "clean" });
     }
 
     pub fn changes(&self) -> anyhow::Result<Config> {
         let mut values = serde_json::to_value(&*self.values.borrow())?;
         for (key, control) in &self.controls {
             let mut value = control.value();
+            if key == "model_variant" && self.download_button.get_visible() {
+                continue;
+            }
+            if let (Control::Number(_), Some(saved), Some(shown)) =
+                (control, values[key].as_f64(), value.as_f64())
+                && (saved - shown).abs() < 1e-4
+            {
+                continue;
+            }
             if key == "unload_minutes" {
                 value = serde_json::json!(value.as_str().unwrap_or("10").parse::<u32>()?);
             }
             values[key] = value;
         }
-        let mut config: Config = serde_json::from_value(values)?;
-        config.dictation_shortcut = crate::shortcuts::normalize(&config.dictation_shortcut)?;
-        config.cancel_shortcut = crate::shortcuts::normalize(&config.cancel_shortcut)?;
+        let config: Config = serde_json::from_value(values)?;
         config.validate()?;
         Ok(config)
     }
@@ -1124,11 +1409,6 @@ impl Home {
         }
         self.sidebar
             .set_size_request(if compact { 64 } else { 200 }, -1);
-        self.download_button.set_halign(if compact {
-            gtk::Align::Start
-        } else {
-            gtk::Align::End
-        });
         for label in &self.navigation_labels {
             label.set_visible(!compact);
             if let Some(parent) = label.parent() {
@@ -1142,127 +1422,243 @@ impl Home {
                 row.set_has_tooltip(compact);
             }
         }
-        for (row, control) in &self.rows {
-            row.set_orientation(if compact {
-                gtk::Orientation::Vertical
-            } else {
-                gtk::Orientation::Horizontal
-            });
-            control.set_halign(if compact {
-                gtk::Align::Start
-            } else {
-                gtk::Align::End
-            });
-        }
     }
 
     pub fn saved(self: &Rc<Self>, values: Config) {
         *self.values.borrow_mut() = values.clone();
         self.update_boosting_controls();
-        self.update_download_button();
-        if !self.changes().is_ok_and(|draft| draft == values) {
-            self.save_button.set_sensitive(true);
-            self.save_button.set_label("Save changes");
-            self.save_button.remove_css_class("saved");
-            return;
-        }
-        self.save_button.set_sensitive(false);
-        self.save_button.set_label("Saved");
-        self.save_button.add_css_class("saved");
+        self.update_model();
+        self.show_save(if self.changes().is_ok_and(|draft| draft == values) {
+            "saved"
+        } else {
+            "unsaved"
+        });
+        self.rest();
+    }
+
+    fn confirm(self: &Rc<Self>, name: &'static str, done: impl FnOnce(&Rc<Self>) + 'static) {
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
-            if let Some(home) = weak.upgrade()
-                && !home.save_button.is_sensitive()
-            {
-                home.save_button.set_label("Save changes");
-                home.save_button.remove_css_class("saved");
+        let timer = glib::timeout_add_local_once(CONFIRMATION, move || {
+            if let Some(home) = weak.upgrade() {
+                home.confirming.borrow_mut().remove(name);
+                done(&home);
             }
         });
+        if let Some(previous) = self.confirming.borrow_mut().insert(name, timer) {
+            previous.remove();
+        }
+    }
+
+    pub fn show_save(self: &Rc<Self>, state: &str) {
+        let button = &self.save_button;
+        button.set_sensitive(state == "unsaved");
+        if state == "clean" {
+            button.add_css_class("clean");
+            return;
+        }
+        button.remove_css_class("clean");
+        button.remove_css_class("saved");
+        button.set_label(match state {
+            "saving" => "Saving…",
+            "saved" => "Saved",
+            _ => "Save changes",
+        });
+        if state == "saved" {
+            button.add_css_class("saved");
+            self.confirm("save", |home| {
+                if home.save_button.has_css_class("saved") {
+                    home.show_save("clean");
+                }
+            });
+        }
+    }
+
+    pub fn copied(self: &Rc<Self>, name: &str) {
+        for (action, title, _, button) in &self.recent {
+            if *action == name {
+                relabel(button, title, "Copied");
+                button.add_css_class("saved");
+                let (button, title) = (button.clone(), *title);
+                self.confirm(action, move |_| relabel(&button, title, "Copy"));
+            }
+        }
+    }
+
+    pub fn set_recent(&self, names: &[&str]) {
+        for (name, _, row, _) in &self.recent {
+            row.set_visible(names.contains(name));
+        }
+        self.recent_group.set_visible(!names.is_empty());
+        if let Some(heading) = self.recent_group.prev_sibling() {
+            heading.set_visible(!names.is_empty());
+        }
     }
 
     pub fn feedback(&self, message: &str) {
-        self.status.set_label(message);
-        self.status.set_tooltip_text(Some(message));
+        let message = sentences(message);
+        self.status.set_label(&message);
+        self.status.set_tooltip_text(Some(&message));
+        self.status.remove_css_class("error");
+        self.invalid.set(false);
     }
 
-    pub fn set_downloading(&self, downloading: bool) {
+    pub fn fail(&self, message: &str) {
+        self.feedback(message);
+        self.status.add_css_class("error");
+    }
+
+    fn rest(&self) {
+        if self.downloading.get() {
+            self.feedback("Dictation is paused until the speech model is ready.");
+            return;
+        }
+        if !self.model_ready.get() {
+            self.feedback(SETUP_MESSAGE);
+            return;
+        }
+        let values = self.values.borrow();
+        let keys = shortcut_label(&values.dictation_shortcut);
+        self.feedback(&if values.dictation_mode == "hold" {
+            format!("Hold {keys} while you speak.")
+        } else {
+            format!("Press {keys}, speak, then press it again.")
+        });
+    }
+
+    pub fn progress(&self, message: &str) {
+        self.model_status.set_label(message);
+    }
+
+    pub fn set_downloading(self: &Rc<Self>, downloading: bool) {
         self.downloading.set(downloading);
-        self.update_download_button();
+        if downloading {
+            self.progress("Getting ready…");
+        }
+        self.update_model();
+        self.review();
+        self.rest();
     }
 
     fn update_boosting_controls(&self) {
         let supported =
             setup::variant_for_path(std::path::Path::new(&self.values.borrow().model)) == "unified";
         for (key, control) in &self.controls {
-            match (key.as_str(), control) {
-                ("vocabulary_boosting", Control::Switch(switch)) => {
-                    if !supported {
-                        switch.set_active(false);
-                    }
-                    switch.set_sensitive(supported);
+            if key == "vocabulary_boosting"
+                && let Control::Switch(switch) = control
+            {
+                if !supported {
+                    switch.set_active(false);
                 }
-                ("boost_score", Control::Number(spin)) => spin.set_sensitive(supported),
-                _ => {}
+                switch.set_sensitive(supported);
             }
         }
     }
 
-    fn update_download_button(&self) {
+    fn selected_model(&self) -> String {
+        self.controls
+            .iter()
+            .find(|(key, _)| key == "model_variant")
+            .and_then(|(_, control)| control.value().as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    fn update_model(&self) {
+        const PAUSES: &str =
+            "Dictation pauses until it is ready. If it fails, your current model stays.";
         let values = self.values.borrow();
-        let saved_choice = self.controls.iter().any(|(key, control)| {
-            key == "model_variant" && control.value().as_str() == Some(&values.model_variant)
-        });
-        let reinstall = self.model_ready.get()
-            && setup::model_spec(&values.model_variant).is_ok_and(|spec| {
-                crate::config::data_dir().join("models").join(spec.name)
-                    == std::path::Path::new(&values.model)
-            });
+        let selected = self.selected_model();
+        let mut model = std::path::PathBuf::from(&values.model);
+        let current = setup::variant_for_path(&model);
+        let active = current == selected;
         let downloading = self.downloading.get();
-        self.download_button
-            .set_sensitive(saved_choice && !downloading);
-        if saved_choice && !reinstall {
-            self.download_button.add_css_class("primary");
+        self.download_button.set_sensitive(!downloading);
+        self.repair_button
+            .set_sensitive(!downloading && current == values.model_variant);
+        let managed = setup::model_spec(current)
+            .is_ok_and(|spec| model == crate::config::data_dir().join("models").join(spec.name));
+        let (title, detail, action) = if managed {
+            (
+                "Repair the speech model",
+                "Installs it again. Try this if dictation keeps failing.",
+                "Repair",
+            )
         } else {
-            self.download_button.remove_css_class("primary");
+            (
+                "Use the standard model",
+                "Installs it in place of the model from your own folder.",
+                "Install",
+            )
+        };
+        self.repair_title.set_label(title);
+        self.repair_detail.set_label(detail);
+        relabel(
+            &self.repair_button,
+            title,
+            if downloading { "Installing…" } else { action },
+        );
+        let show_row = |shown| {
+            if let Some(row) = self.download_button.parent() {
+                row.set_visible(shown);
+            }
+        };
+        if downloading {
+            self.model_detail
+                .set_label("Dictation is paused until this finishes.");
+            self.model_detail.set_visible(true);
+            show_row(true);
+            return;
         }
-        self.download_button.set_label(if downloading {
-            "Installing…"
-        } else if !saved_choice {
-            "Save model choice to install"
-        } else if reinstall {
-            "Reinstall model"
-        } else {
-            "Install model"
-        });
+        if !active && let Ok(spec) = setup::model_spec(&selected) {
+            model = crate::config::data_dir().join("models").join(spec.name);
+        }
+        let on_disk = setup::model_files(&model)
+            .iter()
+            .all(|name| model.join(name).is_file());
+        let ready = self.model_ready.get();
+        let (title, detail, action) = match (active, ready, on_disk) {
+            (true, true, _) => ("", "", ""),
+            (true, false, true) => (
+                "Needs an update",
+                "Dictation works again after the update.",
+                "Update",
+            ),
+            (false, true, true) => ("Already downloaded", PAUSES, "Use this model"),
+            (false, false, true) => ("Already downloaded", "", "Use this model"),
+            (false, true, false) => ("Not downloaded yet", PAUSES, "Download"),
+            (_, false, false) => (
+                "Not downloaded yet",
+                "You need it once. After that, Hype Flow works without internet.",
+                "Download",
+            ),
+        };
+        self.model_status.set_label(title);
+        self.model_detail.set_label(detail);
+        self.model_detail.set_visible(!detail.is_empty());
+        relabel(&self.download_button, "Speech model", action);
+        self.download_button.set_visible(!action.is_empty());
+        show_row(!action.is_empty());
     }
 
     pub fn update(&self, state: &str, message: &str, ready: bool) {
-        self.feedback(message);
         self.model_ready.set(ready);
-        self.update_download_button();
-        let model = std::path::Path::new(&self.values.borrow().model).to_path_buf();
-        let installed = setup::model_files(&model)
-            .iter()
-            .all(|name| model.join(name).is_file());
-        let model_status = if ready {
-            let spec =
-                setup::model_spec(setup::variant_for_path(&model)).expect("known model variant");
-            format!("Active model · {}", spec.label)
-        } else if installed {
-            "Speech support needs an update".to_owned()
+        self.update_model();
+        self.recent_group
+            .set_sensitive(matches!(state, "idle" | "done" | "error"));
+        if state == "error" {
+            self.fail(message);
+        } else if ready && state == "done" && message.contains(" · ") {
+            self.feedback(message);
         } else {
-            "No speech model installed".to_owned()
-        };
-        self.model_status.set_label(&model_status);
+            self.rest();
+        }
         self.badge.set_label(match state {
-            "loading" => "Loading",
-            "starting" => "Starting",
+            "loading" | "starting" => "Getting ready",
             "recording" => "Listening",
-            "transcribing" => "Transcribing",
-            "delivering" => "Copying",
+            "transcribing" => "Writing",
+            "delivering" => "Pasting",
             "error" => "Needs attention",
-            _ if !ready => "Setup required",
-            _ => "On-device",
+            _ if !ready => "Setup needed",
+            _ => "Ready",
         });
         for tone in ["ok", "busy", "error"] {
             self.status_dot.remove_css_class(tone);
@@ -1274,19 +1670,21 @@ impl Home {
         } else {
             "busy"
         });
-        if state == "error" {
-            self.status.add_css_class("error");
-        } else {
-            self.status.remove_css_class("error");
-        }
     }
 }
 
-const MORPH_US: i64 = 180_000;
-const FADE_IN_US: i64 = 140_000;
+const CONFIRMATION: std::time::Duration = std::time::Duration::from_millis(1200);
+const MORPH_US: i64 = 160_000;
+const TICK_US: i64 = 160_000;
+const FADE_IN_US: i64 = 120_000;
 const FADE_OUT_US: i64 = 110_000;
-// 8px would push the 6px shadow past the 72px surface at the smallest scale.
+const FIRST_PRESENCE: f64 = 0.4;
+const TICK_LENGTH: f64 = 18.1;
 const RISE: f64 = 5.0;
+
+pub(crate) fn quick_done(message: &str) -> bool {
+    matches!(message, "Pasted" | "Pasted and sent" | "Copied")
+}
 
 fn ease_out_cubic(t: f64) -> f64 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
@@ -1300,6 +1698,8 @@ struct PillState {
     from: f64,
     target: f64,
     moved: i64,
+    since: i64,
+    tick: f64,
     shown: f64,
     show_from: f64,
     faded: i64,
@@ -1314,14 +1714,21 @@ impl PillState {
         }
         self.shown != 1.0
             || self.width != self.target
-            || (animated && matches!(self.phase.as_str(), "transcribing" | "delivering"))
+            || (animated
+                && (matches!(self.phase.as_str(), "transcribing" | "delivering")
+                    || self.quick_done() && self.tick < 1.0))
     }
 
-    /// Returns whether the phase or message changed.
+    fn quick_done(&self) -> bool {
+        self.phase == "done" && quick_done(&self.message)
+    }
+
     fn set_phase(&mut self, phase: &str, message: &str, now: i64) -> bool {
         let target = if phase == "recording" {
             112.0
-        } else if matches!(phase, "starting" | "transcribing" | "delivering") {
+        } else if matches!(phase, "starting" | "transcribing" | "delivering")
+            || phase == "done" && quick_done(message)
+        {
             48.0
         } else {
             310.0
@@ -1337,22 +1744,28 @@ impl PillState {
         }
         self.phase = phase.into();
         self.message = message.into();
+        (self.since, self.tick) = (now, 0.0);
         true
     }
 
     fn set_wanted(&mut self, wanted: bool, now: i64) {
         if wanted != self.wanted {
-            (self.wanted, self.show_from, self.faded) = (wanted, self.shown, now);
+            let floor = if wanted { FIRST_PRESENCE } else { 0.0 };
+            (self.wanted, self.show_from, self.faded) = (wanted, self.shown.max(floor), now);
         }
     }
 
-    /// Width and presence are pure functions of time, so every frame rate lands exactly.
     fn step(&mut self, now: i64, animated: bool) {
         let t = (now - self.moved) as f64 / MORPH_US as f64;
         self.width = if animated && t < 1.0 {
             self.from + (self.target - self.from) * ease_out_cubic(t)
         } else {
             self.target
+        };
+        self.tick = if animated {
+            ease_out_cubic((now - self.since) as f64 / TICK_US as f64)
+        } else {
+            1.0
         };
         let (goal, length) = if self.wanted {
             (1.0, FADE_IN_US)
@@ -1371,8 +1784,9 @@ impl PillState {
 fn animations() -> bool {
     gtk::Settings::default().is_none_or(|settings| {
         settings.is_gtk_enable_animations()
-            // GTK 4.22+: 1 = GTK_REDUCED_MOTION_REDUCE; read by name to keep the v4_12 floor.
-            && !(settings.find_property("gtk-interface-reduced-motion").is_some()
+            && !(settings
+                .find_property("gtk-interface-reduced-motion")
+                .is_some()
                 && glib::EnumValue::from_value(
                     &settings.property_value("gtk-interface-reduced-motion"),
                 )
@@ -1419,6 +1833,7 @@ impl Overlay {
             .content_width(340)
             .content_height(72)
             .build();
+        area.set_cursor_from_name(Some("pointer"));
         area.update_property(&[gtk::accessible::Property::Label("Hype Flow dictation")]);
         window.set_child(Some(&area));
         let state = Rc::new(RefCell::new(PillState {
@@ -1429,6 +1844,8 @@ impl Overlay {
             from: 310.0,
             target: 310.0,
             moved: 0,
+            since: 0,
+            tick: 1.0,
             shown: 0.0,
             show_from: 0.0,
             faded: 0,
@@ -1443,7 +1860,6 @@ impl Overlay {
                 .map_or_else(glib::monotonic_time, |clock| clock.frame_time());
             let (width, height) = (f64::from(width), f64::from(height));
             draw_pill(cr, &mut state, width, height, now, animations());
-            // A fading capsule must not take clicks meant for the window under it.
             let input = if state.wanted {
                 let x = (width - state.width) / 2.0;
                 let y = (height - 48.0) / 2.0;
@@ -1468,16 +1884,15 @@ impl Overlay {
             if gesture.current_button() == 3 {
                 action("cancel");
             } else if gesture.current_button() == 1 {
-                action(
-                    if matches!(
-                        click_state.borrow().phase.as_str(),
-                        "recording" | "starting"
-                    ) {
-                        "toggle"
-                    } else {
-                        "show"
-                    },
-                );
+                let state = click_state.borrow();
+                let name = match state.phase.as_str() {
+                    "recording" | "starting" => "toggle",
+                    "transcribing" | "delivering" => return,
+                    _ if state.quick_done() => return,
+                    _ => "show",
+                };
+                drop(state);
+                action(name);
             }
         });
         area.add_controller(gesture);
@@ -1494,15 +1909,12 @@ impl Overlay {
         let now = glib::monotonic_time();
         let mut state = self.state.borrow_mut();
         state.step(now, animated);
-        // A fading capsule keeps its last look; the next visible update carries the current phase.
         let fading = !visible && self.window.is_visible();
         let changed = !fading && state.set_phase(phase, message, now);
         if !fading && phase == "recording" {
-            // One bar per audio frame (~20 Hz) so the meter scrolls in step with the mic.
             state.levels.rotate_left(1);
             state.levels[10] = volume;
         }
-        // Audio frames repeat the phase about 20 times a second; skip the accessibility churn.
         if changed || state.wanted != visible || self.window.is_visible() != visible {
             self.area
                 .update_property(&[gtk::accessible::Property::Label(message)]);
@@ -1513,8 +1925,7 @@ impl Overlay {
             }));
             state.set_wanted(visible, now);
             if visible && !self.window.is_visible() {
-                // Appear at the final size; only animate between visible phases.
-                (state.width, state.from, state.show_from) = (state.target, state.target, 0.0);
+                (state.width, state.from) = (state.target, state.target);
                 self.window.set_visible(true);
             } else if !visible && !(animated && self.area.is_mapped()) {
                 (state.shown, state.show_from) = (0.0, 0.0);
@@ -1533,7 +1944,6 @@ impl Overlay {
                 if area.is_mapped() && state.borrow().animating(animations()) {
                     return glib::ControlFlow::Continue;
                 }
-                // The fade-out ended (or cannot run unmapped): finish the deferred hide.
                 if !state.borrow().wanted
                     && let Some(window) = window.upgrade()
                 {
@@ -1546,7 +1956,6 @@ impl Overlay {
     }
 }
 
-/// Paints the capsule at `now`; widget-free so tests can render it offscreen.
 fn draw_pill(
     cr: &gtk::cairo::Context,
     state: &mut PillState,
@@ -1572,7 +1981,6 @@ fn draw_pill(
     let x = (width - w) / 2.0;
     let y = (height - h) / 2.0;
     let error = state.phase == "error";
-    // Stacked fills fake a blurred shadow; cairo has no blur.
     for (spread, alpha) in [
         (6.0, 0.03),
         (5.0, 0.03),
@@ -1591,22 +1999,28 @@ fn draw_pill(
         );
         let _ = cr.fill();
     }
-    if matches!(state.phase.as_str(), "transcribing" | "delivering") {
+    let reveal = (1.0 - (state.target - w).abs() / 40.0).clamp(0.0, 1.0);
+    let quick = state.quick_done();
+    let ring = match state.phase.as_str() {
+        "transcribing" | "delivering" => reveal,
+        _ if quick => reveal * (1.0 - state.tick),
+        _ => 0.0,
+    };
+    if ring > 0.0 {
         let angle = if animated {
-            (now as f64 / 1_600_000.0).fract() * std::f64::consts::TAU
+            (now as f64 / 1_000_000.0).fract() * std::f64::consts::TAU
         } else {
             0.0
         };
-        cr.set_source_rgba(0.04, 0.52, 1.0, 0.18);
+        cr.set_source_rgba(0.04, 0.52, 1.0, 0.18 * ring);
         capsule(cr, x - 4.0, y - 4.0, w + 8.0, h + 8.0);
         let _ = cr.fill();
-        // Endpoints mirror through the centre so the highlight circles the ring.
         let (mx, my) = (x + w / 2.0, y + h / 2.0);
         let (dx, dy) = (angle.cos() * w / 2.0, angle.sin() * h / 2.0);
         let gradient = gtk::cairo::LinearGradient::new(mx + dx, my + dy, mx - dx, my - dy);
-        gradient.add_color_stop_rgb(0.0, 0.85, 0.93, 1.0);
-        gradient.add_color_stop_rgb(0.35, 0.04, 0.52, 1.0);
-        gradient.add_color_stop_rgb(1.0, 0.0, 0.25, 0.75);
+        gradient.add_color_stop_rgba(0.0, 0.85, 0.93, 1.0, ring);
+        gradient.add_color_stop_rgba(0.35, 0.04, 0.52, 1.0, ring);
+        gradient.add_color_stop_rgba(1.0, 0.0, 0.25, 0.75, ring);
         let _ = cr.set_source(&gradient);
         capsule(cr, x - 2.0, y - 2.0, w + 4.0, h + 4.0);
         let _ = cr.fill();
@@ -1615,26 +2029,34 @@ fn draw_pill(
     cr.set_source_rgb(0.149, 0.149, 0.157);
     let _ = cr.fill_preserve();
     let _ = cr.save();
-    cr.clip(); // nothing below may leave the pill while it morphs
-    let reveal = (1.0 - (state.target - w).abs() / 40.0).clamp(0.0, 1.0);
+    cr.clip();
     let cx = (x + 24.0).round();
     let cy = height / 2.0;
-    if error {
-        cr.set_source_rgb(1.0, 0.41, 0.38);
-    } else {
-        cr.set_source_rgb(0.92, 0.92, 0.92);
-    }
     cr.set_line_width(2.0);
     cr.set_line_cap(gtk::cairo::LineCap::Round);
-    capsule(cr, cx - 3.0, cy - 10.0, 6.0, 12.0);
-    let _ = cr.stroke();
-    cr.arc(cx, cy - 1.0, 7.0, 0.0, std::f64::consts::PI);
-    let _ = cr.stroke();
-    cr.move_to(cx, cy + 6.0);
-    cr.line_to(cx, cy + 10.0);
-    cr.move_to(cx - 4.0, cy + 10.0);
-    cr.line_to(cx + 4.0, cy + 10.0);
-    let _ = cr.stroke();
+    if quick {
+        cr.set_source_rgb(0.188, 0.82, 0.345);
+        cr.set_dash(&[TICK_LENGTH * state.tick, TICK_LENGTH], 0.0);
+        cr.move_to(cx - 6.0, cy + 0.5);
+        cr.line_to(cx - 2.0, cy + 4.5);
+        cr.line_to(cx + 6.5, cy - 4.5);
+        let _ = cr.stroke();
+    } else {
+        if error {
+            cr.set_source_rgb(1.0, 0.41, 0.38);
+        } else {
+            cr.set_source_rgb(0.92, 0.92, 0.92);
+        }
+        capsule(cr, cx - 3.0, cy - 10.0, 6.0, 12.0);
+        let _ = cr.stroke();
+        cr.arc(cx, cy - 1.0, 7.0, 0.0, std::f64::consts::PI);
+        let _ = cr.stroke();
+        cr.move_to(cx, cy + 6.0);
+        cr.line_to(cx, cy + 10.0);
+        cr.move_to(cx - 4.0, cy + 10.0);
+        cr.line_to(cx + 4.0, cy + 10.0);
+        let _ = cr.stroke();
+    }
     cr.set_source_rgba(0.92, 0.92, 0.92, reveal);
     if state.phase == "recording" {
         for (index, level) in state.levels.iter().enumerate() {
@@ -1644,24 +2066,24 @@ fn draw_pill(
             cr.line_to(bar, cy + length / 2.0);
         }
         let _ = cr.stroke();
-    } else if !matches!(
-        state.phase.as_str(),
-        "starting" | "transcribing" | "delivering"
-    ) {
-        let hint = "Press your shortcut to speak";
+    } else if !quick
+        && !matches!(
+            state.phase.as_str(),
+            "starting" | "transcribing" | "delivering"
+        )
+    {
         let (title, detail) = match state.phase.as_str() {
-            "error" => (
-                state.message.as_str(),
-                "Click for details · right-click to dismiss",
-            ),
+            "error" => state
+                .message
+                .split_once(" · ")
+                .unwrap_or((&state.message, "Click for details")),
             "done" => state
                 .message
                 .split_once(" · ")
-                .unwrap_or((state.message.as_str(), hint)),
-            "loading" => ("Loading speech model", hint),
-            _ => ("Hype Flow", hint),
+                .unwrap_or((&state.message, "")),
+            "loading" => ("Getting ready", "This takes a few seconds"),
+            _ => ("Hype Flow", "Press your shortcut to speak"),
         };
-        // Measured against the target so the ellipsis holds still while the pill grows.
         let max = state.target - 66.0;
         cr.select_font_face(
             "Noto Sans",
@@ -1669,22 +2091,15 @@ fn draw_pill(
             gtk::cairo::FontWeight::Normal,
         );
         cr.set_font_size(13.0);
-        cr.move_to(cx + 22.0, cy - 3.0);
+        let baseline = if detail.is_empty() { 4.5 } else { -3.0 };
+        cr.move_to(cx + 22.0, cy + baseline);
         let _ = cr.show_text(&fit(cr, title, max));
-        cr.set_font_size(11.0);
+        cr.set_font_size(12.0);
         cr.set_source_rgba(0.62, 0.62, 0.64, reveal);
         cr.move_to(cx + 22.0, cy + 13.0);
-        let mut chars = detail.chars();
-        let detail: String = chars
-            .next()
-            .into_iter()
-            .flat_map(char::to_uppercase)
-            .chain(chars)
-            .collect();
-        let _ = cr.show_text(&fit(cr, &detail, max));
+        let _ = cr.show_text(&fit(cr, &capitalized(detail), max));
     }
     let _ = cr.restore();
-    // Half-pixel inset puts the 1px hairline on one pixel row instead of two half-lit ones.
     capsule(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0);
     if error {
         cr.set_source_rgba(1.0, 0.41, 0.38, 0.55);
@@ -1699,7 +2114,6 @@ fn draw_pill(
     }
 }
 
-/// Cuts `text` to `max` pixels with an ellipsis; the toy text API has no layout.
 fn fit(cr: &gtk::cairo::Context, text: &str, max: f64) -> String {
     let width = |text: &str| {
         cr.text_extents(text)
@@ -1718,7 +2132,6 @@ fn fit(cr: &gtk::cairo::Context, text: &str, max: f64) -> String {
     "…".into()
 }
 
-/// Full-radius rounded rectangle: a horizontal or vertical pill.
 fn capsule(cr: &gtk::cairo::Context, x: f64, y: f64, width: f64, height: f64) {
     use std::f64::consts::{FRAC_PI_2, PI};
     let radius = height.min(width) / 2.0;
@@ -1749,6 +2162,46 @@ mod tests {
         for (heard, wanted) in [("", "x"), ("x", " "), ("a => b", "c"), ("Kaikad", "KiCad")] {
             assert!(add_correction(&second, heard, wanted).is_err(), "{heard}");
         }
+        assert_eq!(
+            add_correction(&second, "Kaikad", "KiCad")
+                .unwrap_err()
+                .to_string(),
+            "You already have a correction for “Kaikad”."
+        );
+    }
+
+    #[test]
+    fn window_messages_are_sentences() {
+        assert_eq!(
+            sentences("Could not paste · copy it in Hype Flow under General"),
+            "Could not paste. Copy it in Hype Flow under General."
+        );
+        assert_eq!(sentences("No speech heard"), "No speech heard");
+    }
+
+    #[test]
+    fn shortcuts_read_like_the_keyboard() {
+        assert_eq!(shortcut_label("Mod+Ctrl+Escape"), "Super + Ctrl + Escape");
+        assert_eq!(shortcut_label("Ctrl+q"), "Ctrl + Q");
+    }
+
+    #[test]
+    fn quick_done_ticks_once_and_then_rests() {
+        for message in ["Pasted", "Pasted and sent", "Copied"] {
+            let mut pill = settled_pill("delivering", "Copying transcript");
+            pill.set_phase("done", message, 1_000_000);
+            assert!(pill.animating(true));
+            pill.step(1_000_000 + TICK_US / 2, true);
+            assert!(pill.tick < 1.0 && pill.animating(true));
+            pill.step(1_000_000 + TICK_US, true);
+            assert_eq!((pill.tick, pill.width), (1.0, 48.0));
+            assert!(!pill.animating(true));
+        }
+        let mut pill = settled_pill("delivering", "Copying transcript");
+        pill.set_phase("done", "Pasted", 1_000_000);
+        pill.step(1_000_000, false);
+        assert_eq!(pill.tick, 1.0);
+        assert!(!pill.animating(false));
     }
 
     fn idle_pill() -> PillState {
@@ -1760,6 +2213,8 @@ mod tests {
             from: 310.0,
             target: 310.0,
             moved: 0,
+            since: 0,
+            tick: 1.0,
             shown: 1.0,
             show_from: 1.0,
             faded: 0,
@@ -1768,7 +2223,6 @@ mod tests {
         }
     }
 
-    /// A shown capsule that has finished morphing into `phase`.
     fn settled_pill(phase: &str, message: &str) -> PillState {
         let mut pill = idle_pill();
         pill.set_phase(phase, message, 0);
@@ -1790,7 +2244,6 @@ mod tests {
         surface
     }
 
-    /// Premultiplied BGRA rows, 340 pixels each.
     fn pixels(mut surface: gtk::cairo::ImageSurface) -> Vec<Vec<[u8; 4]>> {
         let stride = surface.stride() as usize;
         let data = surface.data().unwrap();
@@ -1812,7 +2265,6 @@ mod tests {
         assert!(pill.animating(true));
         pill.phase = "recording".into();
         pill.width = 112.0;
-        // Each audio frame queues the redraw of a settled recording capsule.
         assert!(!pill.animating(true));
         pill.shown = 0.5;
         assert!(pill.animating(false));
@@ -1860,11 +2312,10 @@ mod tests {
         let mut pill = idle_pill();
         pill.set_wanted(false, 0);
         pill.step(FADE_OUT_US / 2, true);
-        let midway = pill.shown;
-        assert!(midway > 0.0 && midway < 1.0 && pill.animating(true));
+        assert!(pill.shown > 0.0 && pill.shown < FIRST_PRESENCE && pill.animating(true));
         pill.set_wanted(true, FADE_OUT_US / 2);
         pill.step(FADE_OUT_US / 2, true);
-        assert_eq!(pill.shown, midway);
+        assert_eq!(pill.shown, FIRST_PRESENCE);
         pill.step(FADE_OUT_US / 2 + FADE_IN_US, true);
         assert_eq!(pill.shown, 1.0);
         pill.set_wanted(false, 1_000_000);
@@ -1872,6 +2323,8 @@ mod tests {
         assert_eq!(pill.shown, 0.0);
         assert!(!pill.animating(true));
         pill.set_wanted(true, 2_000_000);
+        pill.step(2_000_000, true);
+        assert_eq!(pill.shown, FIRST_PRESENCE);
         pill.step(2_000_000, false);
         assert_eq!(pill.shown, 1.0);
     }
@@ -1889,7 +2342,7 @@ mod tests {
 
     #[test]
     fn overlay_content_never_leaves_the_capsule_while_it_grows() {
-        let error = "Paste failed. Use Copy transcript in Hype Flow. wtype: compositor does not support virtual keyboard";
+        let error = "Could not turn speech into text because of a very long reason that never fits · try again";
         for (from, phase, message) in [
             (
                 "delivering",
@@ -1911,9 +2364,7 @@ mod tests {
                 for (row, pixels) in rows.iter().enumerate() {
                     for (column, pixel) in pixels.iter().enumerate() {
                         let (px, py) = (column as f64 + 0.5, row as f64 + 0.5);
-                        // One pixel of slack covers the edge antialiasing.
                         let inside = (px - px.clamp(left, right)).hypot(py - 36.0) <= 25.0;
-                        // Only the black shadow may paint outside the capsule.
                         assert!(
                             inside || pixel[..3] == [0, 0, 0],
                             "{phase} at {now}us: ink at {column},{row}"
@@ -1929,11 +2380,12 @@ mod tests {
 
     #[test]
     fn overlay_frames_fit_the_surface() {
-        let error = "Paste failed. Use Copy transcript in Hype Flow. wtype: compositor does not support virtual keyboard";
+        let error = "Could not turn speech into text because of a very long reason that never fits · try again";
         let phases = [
             ("idle", "Ready"),
             ("loading", "Loading speech model"),
             ("starting", "Opening microphone"),
+            ("done", "Pasted"),
             ("recording", "Listening"),
             ("transcribing", "Transcribing"),
             ("delivering", "Copying transcript"),
@@ -1942,8 +2394,7 @@ mod tests {
         ];
         for (phase, message) in phases {
             for presence in [0.01, 0.1, 0.3, 0.5, 0.8, 1.0] {
-                // Ring angles 0, 90, 180 and 270 degrees.
-                for now in [1_600_000, 2_000_000, 2_400_000, 2_800_000] {
+                for now in [1_000_000, 1_250_000, 1_500_000, 1_750_000] {
                     let mut pill = settled_pill(phase, message);
                     pill.levels = [1.0; 11];
                     (pill.show_from, pill.faded) = (presence, now);
@@ -1964,15 +2415,16 @@ mod tests {
         };
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir_all(&directory).unwrap();
-        // Late enough that every width morph has settled.
         const T: i64 = 1_000_000;
         let mut recording = settled_pill("recording", "Listening");
         recording.levels = [0.05, 0.2, 0.5, 0.9, 1.0, 0.7, 0.4, 0.3, 0.6, 0.15, 0.02];
         let mut growing = settled_pill("delivering", "Copying transcript");
-        growing.set_phase("done", "Copied · focus changed before paste", T);
+        growing.set_phase("done", "Copied · paste it where you need it", T);
         let mut appearing = settled_pill("recording", "Listening");
         (appearing.wanted, appearing.shown) = (false, 0.0);
         appearing.set_wanted(true, T);
+        let mut ticking = settled_pill("delivering", "Copying transcript");
+        ticking.set_phase("done", "Pasted", T);
         let mut leaving = settled_pill("done", "Pasted");
         leaving.set_wanted(false, T);
         let long =
@@ -1988,16 +2440,36 @@ mod tests {
             (
                 "transcribing-0",
                 settled_pill("transcribing", "Transcribing"),
-                1_600_000,
+                1_000_000,
             ),
             (
                 "transcribing-270",
                 settled_pill("transcribing", "Transcribing"),
-                2_800_000,
+                1_750_000,
             ),
-            ("done", settled_pill("done", "Pasted · 2 words filtered"), T),
+            (
+                "loading",
+                settled_pill("loading", "Loading speech model"),
+                T,
+            ),
+            ("mid-tick", ticking, T + TICK_US / 5),
+            ("done-quick", settled_pill("done", "Pasted"), T),
+            ("done-single", settled_pill("done", "No speech heard"), T),
+            (
+                "done",
+                settled_pill("done", "Copied · paste it where you need it"),
+                T,
+            ),
             ("done-long", settled_pill("done", long), T),
-            ("error", settled_pill("error", error), T),
+            ("error-long", settled_pill("error", error), T),
+            (
+                "error",
+                settled_pill(
+                    "error",
+                    "Could not paste · copy it in Hype Flow under General",
+                ),
+                T,
+            ),
             ("mid-morph", growing, T + 90_000),
             ("mid-appear", appearing, T + FADE_IN_US / 5),
             ("mid-leave", leaving, T + FADE_OUT_US / 3),
@@ -2007,7 +2479,6 @@ mod tests {
                 let mut surface = render(&mut pill, now, Some(background));
                 let stride = surface.stride() as usize;
                 let bytes = glib::Bytes::from(&*surface.data().unwrap());
-                // cairo ARGB32 is native-endian, so BGRA bytes on little-endian hosts.
                 gdk::MemoryTexture::new(
                     340,
                     72,
@@ -2024,7 +2495,13 @@ mod tests {
     #[test]
     fn refreshed_input_choices_keep_saved_and_selected_devices() {
         let choices = input_choices(
-            vec![("usb".into(), "USB microphone".into())],
+            vec![
+                ("usb".into(), "USB microphone".into()),
+                (
+                    "pci".into(),
+                    "Tiger Lake-LP Smart Sound Technology Audio Controller Digital Mic".into(),
+                ),
+            ],
             &["unplugged", "usb", "auto", "unplugged"],
         );
         assert_eq!(
@@ -2032,7 +2509,8 @@ mod tests {
             [
                 ("auto", "System default"),
                 ("usb", "USB microphone"),
-                ("unplugged", "unplugged (unavailable)"),
+                ("pci", "Tiger Lake-L…troller Digital Mic"),
+                ("unplugged", "Saved microphone (not connected)"),
             ]
             .map(|(id, label)| (id.to_string(), label.to_string()))
         );

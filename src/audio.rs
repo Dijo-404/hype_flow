@@ -101,10 +101,8 @@ impl Session {
         }
     }
 
-    /// Recovery audio is optional; losing it must not lose the dictation.
     fn spool_failed(&mut self, error: io::Error) {
         eprintln!("Could not save recovery audio: {error}");
-        // An empty spool is discarded instead of being kept as a partial recording.
         if let Some(spool) = self.spool.take()
             && let Err(error) = spool.set_len(0)
         {
@@ -144,7 +142,6 @@ impl Session {
                 Ok(()) => {
                     self.pcm.drain(..cut);
                 }
-                // The eager decoder has stopped, so stop copying pieces for it.
                 Err(mpsc::TrySendError::Disconnected(_)) => self.pieces = None,
                 Err(mpsc::TrySendError::Full(_)) => {}
             }
@@ -496,29 +493,9 @@ impl Recorder {
         on_end: impl Fn() + Send + Sync + 'static,
         engine: Arc<Engine>,
         maximum_seconds: usize,
-    ) -> Result<Self> {
-        Self::start_eager_spooled(
-            target,
-            hold,
-            on_frame,
-            on_end,
-            engine,
-            maximum_seconds,
-            None,
-        )
-    }
-
-    pub fn start_eager_spooled(
-        target: &str,
-        hold: bool,
-        on_frame: impl Fn(f64, f64) + Send + Sync + 'static,
-        on_end: impl Fn() + Send + Sync + 'static,
-        engine: Arc<Engine>,
-        maximum_seconds: usize,
         spool: Option<&Path>,
     ) -> Result<Self> {
         let epoch = engine.recording_epoch();
-        // Keep capture nonblocking. A full queue leaves the PCM in the recorder.
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(64);
         let mut session = Session::new(Arc::new(on_frame), Arc::new(on_end));
         session.pieces = Some(PieceQueue {
@@ -534,7 +511,7 @@ impl Recorder {
                     .mode(0o600)
                     .custom_flags(libc::O_NOFOLLOW)
                     .open(path)
-                    .context("Create private recording recovery spool")
+                    .context(crate::recovery::SPOOL_FAILED)
             })
             .transpose()?;
         let mut recorder = Self::start_session(target, hold, session)?;
@@ -568,12 +545,7 @@ impl Recorder {
         }
     }
 
-    pub fn stop_eager(self, after_stop: impl FnOnce()) -> Result<(Vec<u8>, String, usize)> {
-        self.stop_eager_detailed(after_stop)
-            .map(|(pcm, transcript, recorded)| (pcm, transcript.text, recorded))
-    }
-
-    pub fn stop_eager_detailed(
+    pub fn stop_eager(
         mut self,
         after_stop: impl FnOnce(),
     ) -> Result<(Vec<u8>, Transcription, usize)> {
@@ -631,7 +603,6 @@ impl Recorder {
                 return Ok(Vec::from(session.pcm));
             }
         }
-        // The audio is complete, so decoding need not wait for pw-record to exit.
         thread::spawn(move || drop(capture));
         if let Some(error) = old_error {
             bail!(error);
@@ -678,7 +649,6 @@ mod session_tests {
     #[test]
     fn spool_failure_keeps_recording_and_empties_the_spool() {
         let mut session = session();
-        // A memfd sealed against growth rejects writes but still allows truncation.
         let fd = unsafe { libc::memfd_create(c"spool".as_ptr(), libc::MFD_ALLOW_SEALING) };
         assert!(fd >= 0);
         let mut spool = unsafe { File::from_raw_fd(fd) };

@@ -33,12 +33,15 @@ The quantized export comes from the official [sherpa-onnx ASR model release](htt
 - Installed model files: **663,043,117 bytes** total (663 MB decimal, approximately 632 MiB).
 - Encoder: 654,040,552 bytes; decoder: 7,257,753 bytes; joiner: 1,735,860 bytes; tokens: 8,952 bytes.
 
-On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder from the verified archive using `assets/unified-encoder.recipe.bz2` and checks the result against SHA-256 `085e7c1d959847e2c0f089fcce880425d195ea83aaf05f2c6c46ad68bb99e5e5`. The rebuilt encoder is 654,756,023 bytes. Other CPUs keep the published file, because signed weights saturate without VNNI. `tools/rebuild-encoder.py` writes the recipe:
+On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder with 4-bit weights from the verified archive, using `assets/unified-encoder.recipe.bz2`. It writes `encoder.int8.onnx` (1,052,441 bytes) and `encoder.weights` (368,443,392 bytes), and checks both, one after the other, against SHA-256 `468726c0872410f258970fb35ce157020fb82887599ec77b59685a3ccbb66968`. The arithmetic is the same on every CPU and thread count. Other CPUs keep the published file. `tools/rebuild-encoder.py` writes the recipe:
 
+- The 217 matrix products and 48 pointwise convolutions use `MatMulNBits`: 4-bit symmetric weights in blocks of 128, computed from the published INT8 weights. For each block, setup tries 16 scales and keeps the one with the lowest weighted error.
 - The 24 depthwise and 5 subsampling convolutions use the original float32 weights. Upstream makes the same change for [Parakeet TDT v3](https://github.com/k2-fsa/sherpa-onnx/pull/4510) and [Ultra](https://github.com/k2-fsa/sherpa-onnx/pull/4179). The recipe embeds these weights from the [float export](https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-non-streaming) at revision `e69c9fb5322532e9995b116b6f1e4b34ab0c4b13`. They remain under the [NVIDIA Open Model License](licenses/nvidia-open-model.txt). Ship that file and [NOTICE](../NOTICE) with any copy of the recipe or the `hype-flow` binary.
-- The 48 pointwise convolutions become the equivalent matrix products, and matrix weights move from unsigned to signed bytes. Both steps leave the integer results unchanged and let ONNX Runtime use its VNNI kernels.
+- Weights and the positional table stay in `encoder.weights`, which ONNX Runtime maps from disk. Setup also writes `setup-session.cfg` in the model folder to turn off the memory arena. The app uses it while `provider = "cpu"`; a `provider = "cpu:<file>"` setting takes priority.
 
-Vocabulary support additionally downloads a 251,056-byte [SentencePiece tokenizer](https://huggingface.co/eschmidbauer/parakeet-unified-en-0.6b-onnx/blob/7a16ff98b72e5b0beba6f182a5357c704d977b15/onnx_int8/tokenizer.model) from the community ONNX export at revision `7a16ff98b72e5b0beba6f182a5357c704d977b15`. Its SHA-256 is `07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9`. Setup verifies the checksum and checks its complete piece inventory against the installed `tokens.txt`, excluding the transducer blank. A bounded protobuf reader extracts the original SentencePiece scores into a 9,961-byte `bpe.vocab`. Total installed model files remain below 1 GB at **663,053,078 bytes**, or **663,768,549 bytes** with the rebuilt encoder; the tokenizer download stays in the setup cache. The resource comes from the same Parakeet model family; governing model terms remain linked above.
+Setup upgrades a published encoder, or the 654,756,023-byte signed INT8 encoder of earlier builds, without a download. It checks free disk space first, replaces the model only after the checksum passes, then deletes the old encoder.
+
+Vocabulary support additionally downloads a 251,056-byte [SentencePiece tokenizer](https://huggingface.co/eschmidbauer/parakeet-unified-en-0.6b-onnx/blob/7a16ff98b72e5b0beba6f182a5357c704d977b15/onnx_int8/tokenizer.model) from the community ONNX export at revision `7a16ff98b72e5b0beba6f182a5357c704d977b15`. Its SHA-256 is `07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9`. Setup verifies the checksum and checks its complete piece inventory against the installed `tokens.txt`, excluding the transducer blank. A bounded protobuf reader extracts the original SentencePiece scores into a 9,961-byte `bpe.vocab`. Total installed model files remain below 1 GB at **663,053,078 bytes**, or **378,508,359 bytes** with the rebuilt encoder; the tokenizer download stays in the setup cache. The resource comes from the same Parakeet model family; governing model terms remain linked above.
 
 NVIDIA's reported 5.91% offline WER describes its upstream model evaluation, not a separately established accuracy guarantee for this INT8 export or the user's speech. [Handy's English recommendations](https://models.handy.computer/recommendations/) also select Unified for their English accuracy/speed targets. These support the model choice, not a universal claim that it beats every model on every workload.
 
@@ -52,6 +55,16 @@ Upstream: [sherpa-onnx v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/t
 - The Rust worker uses checked-in dynamic API bindings generated from the pinned C header. First-use setup stages the shipped worker; it does not compile C. No Python model framework, Torch, CUDA toolkit, or WebSocket dependency is needed.
 
 Sherpa-onnx's Apache 2.0 license: [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt). ONNX Runtime's MIT notice is retained at [licenses/onnxruntime.txt](licenses/onnxruntime.txt), from its [upstream license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE).
+
+## Grammar model
+
+**Fix small grammar mistakes** uses [zazzn/og-gector-bert-en](https://huggingface.co/zazzn/og-gector-bert-en) at revision `fbf135d47616fa5063d59b50040d3928aa841646`, an INT8 ONNX edit tagger under the Apache License 2.0. The model itself is unchanged.
+
+- Setup downloads `model.int8.onnx` (109,339,023 bytes, SHA-256 `6065fc5d6e10f33f485bc43dd59bda892454e4ed7cf9bd6f7e5e50b4e42b4e4f`), its vocabulary, labels, verb table and NOTICE only after the setting is turned on. `src/setup.rs` pins every checksum.
+- The speech worker runs it through the bundled ONNX Runtime C API. `worker/src/grammar.rs` declares only the API entries it calls, with offsets taken from `onnxruntime_c_api.h` 1.28.2.
+- `src/grammar.rs` holds the fixed list of allowed edits.
+
+The upstream notice is kept in [licenses/og-gector-bert-en.txt](licenses/og-gector-bert-en.txt). The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt).
 
 ## Handy and earlier Whisper backend
 
@@ -115,19 +128,24 @@ edits, Soundex, and an exact consonant-skeleton check preserve known split-name
 and vowel-heavy-name cases. Soundex no longer reduces the edit-distance score.
 Fuzzy matching remains opt-in; no measured corpus-wide accuracy gain is claimed.
 
+## English word list for learned words
+
+`assets/english_words.txt.bz2` contains 80,138 English words and names from
+[SCOWL](http://wordlist.aspell.net/) 2020.12.07 by Kevin Atkinson. Rust embeds it
+and unpacks it only while judging a possible correction, so that a single
+everyday word is never replaced. See the [license](../assets/english_words.LICENSE) and
+[source details](../assets/english_words.SOURCE). Ship the license with any copy
+of the list or the `hype-flow` binary. `assets/known_names.txt` is a list of common
+first names, software names, and newer words written for Hype Flow.
+
 ## Conservative English number and restart processing
 
-`src/itn.rs`, `src/restarts.rs` and the word-diff helper in `src/text_diff.rs`
-adapt Voxtype's guarded processing at commit
+`src/itn.rs` and `src/restarts.rs` adapt Voxtype's guarded processing at commit
 `4d26c1f40a71f4e9dbcedf13f1f2a887feefd96c`. Copyright 2025 Peter Jackson; the MIT license is retained in
 [licenses/voxtype.txt](licenses/voxtype.txt). They retain bounded restart anchors,
-function-word exclusions, whole-rewrite reconciliation and ordinary-word guards.
-Number conversion uses Apache-2.0 `text-processing-rs` 0.2.2, locked in
-`Cargo.lock` (crate source revision `34a9b62d64d95844d1916774054909fccee88f9a`); its license is retained in
-[licenses/text-processing.txt](licenses/text-processing.txt). This is a
-pure-Rust port of NeMo's English number grammars; it requires no additional model
-process. Formatting and restart editing are opt-in, and protected URLs, addresses,
-quotes and inline code bypass them.
+function-word exclusions and ordinary-word guards. Numbers are read and written by
+`src/itn.rs` itself, with no extra library or model. Formatting and restart editing
+are opt-in, and protected URLs, addresses, quotes and inline code bypass them.
 
 ## Parakeet 110M profiles
 

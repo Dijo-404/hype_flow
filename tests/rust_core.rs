@@ -159,7 +159,6 @@ fn config_paths_validation_and_backup_contract() {
         check_config_paths(&std::path::PathBuf::from(root));
         return;
     }
-    // Keep XDG overrides local to a child process while other tests run.
     let root = tempfile::tempdir().unwrap();
     let mut check = Command::new(std::env::current_exe().unwrap());
     check
@@ -255,7 +254,7 @@ fn check_config_paths(root: &std::path::Path) {
         ("fuzzy_tolerance = nan", "Near-miss tolerance"),
         ("unload_minutes = 7", "Unload"),
         ("unload_minutes = false", "unload_minutes"),
-        ("corrections = \"bad\"", "Correction line"),
+        ("corrections = \"bad\"", "Correction line 1 needs this form"),
         ("model_variant = \"remote\"", "model_variant"),
         ("dictation_mode = \"always\"", "dictation_mode"),
         ("confidence_threshold = nan", "confidence_threshold"),

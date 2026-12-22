@@ -1,0 +1,13 @@
+SCOWL (Spell Checker Oriented Word Lists) version 2020.12.07, by Kevin Atkinson.
+Source: https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
+Archive SHA-256: 5587667caa20c4891390c2d42dbb4d5c4c3f41bee77af1457ece3ba23fb859cc
+License: english_words.LICENSE, the archive's Copyright file.
+Contents: 80,138 English words and names, sizes 10 to 55, plus the hacker list.
+Word list SHA-256: 7a0386686f6fe295f16927e415d27c46970d0cc0c5ccc903aaf87b32da9cc2aa
+english_words.txt.bz2 SHA-256: b180599c6640f40e6abab1083ab6856ad409a9b5b035fea531ede2982bb095ac
+
+Rebuild it inside the archive's final directory:
+
+ls | grep -E '^((english|american|british|british_z|variant_1)-(words|upper|proper-names)|special-hacker)\.(10|20|35|40|50|55)$' |
+  xargs cat | iconv -f latin1 -t utf8 | LC_ALL=C grep -xE '[A-Za-z]+' | LC_ALL=C sort -u |
+  bzip2 -1 > english_words.txt.bz2

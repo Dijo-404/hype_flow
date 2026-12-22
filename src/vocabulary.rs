@@ -23,7 +23,6 @@ pub fn casefold(text: &str) -> String {
     for character in text.chars() {
         let mut folded = character.case_fold();
         let first = folded.next().unwrap();
-        // The crate uses Unicode 9. Newer mappings lowercase, except Cherokee folds to uppercase.
         if first == character
             && folded.clone().next().is_none()
             && !matches!(character, '\u{13a0}'..='\u{13f5}')

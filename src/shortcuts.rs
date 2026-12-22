@@ -133,7 +133,6 @@ fn bindings(launcher: &Path, keys: &[String; 2], hold: bool) -> Result<String> {
     let executable = serde_json::to_string(launcher)?;
     let quoted = format!("'{}'", launcher.replace('\'', "'\"'\"'"));
     let command = |action| -> Result<String> {
-        // The action reaches the running app without waiting for a new process to load.
         let script = format!(
             "gapplication action dev.hype.Flow {action} 2>/dev/null || exec {quoted} --{action}"
         );
@@ -143,7 +142,6 @@ fn bindings(launcher: &Path, keys: &[String; 2], hold: bool) -> Result<String> {
         ))
     };
     let dictate = if hold {
-        // Native press/release blocks are validated before touching saved binds.
         format!(
             "press {{ {}; }}; release {{ {}; }};",
             command("press")?,
@@ -201,12 +199,11 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         .context("Missing niri configuration directory")?;
     let lock = fs::File::open(parent).with_context(|| {
         format!(
-            "The speech model is installed, but {} was not found. Bind `hype-flow --toggle` and `hype-flow --cancel` in your compositor instead",
+            "Could not find your niri settings in {}. Bind `hype-flow --toggle` and `hype-flow --cancel` in your compositor instead",
             parent.display()
         )
     })?;
     lock.lock()?;
-    // Read saved shortcuts under the same lock so an older Configure request cannot overwrite a newer save.
     let saved;
     let values = if let Some(values) = changes {
         values
@@ -258,7 +255,6 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
     } else {
         format!("{original}\n{staged_include}\n")
     };
-    // Validate beside the real config so that relative includes resolve identically.
     let candidate = Builder::new()
         .prefix(".hype-flow-check-")
         .suffix(".kdl")
@@ -366,7 +362,6 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         }
         return Err(error).context("Could not save settings; previous shortcuts restored");
     }
-    // Every save replaces hype-flow.kdl, so prune its backups to the newest three, best effort.
     let mut stale: Vec<_> = fs::read_dir(parent)
         .into_iter()
         .flatten()

@@ -4,3 +4,6 @@ weights from NVIDIA Parakeet Unified EN 0.6B:
 Licensed by NVIDIA Corporation under the NVIDIA Open Model License
 
 The agreement is in docs/licenses/nvidia-open-model.txt.
+
+The optional grammar model that Hype Flow can download is zazzn/og-gector-bert-en, under the
+Apache License 2.0. Its notice is in docs/licenses/og-gector-bert-en.txt.

@@ -1,16 +1,16 @@
-/* macOS dark appearance: System Settings layout, system colours, SF-like rhythm. */
-@define-color hf_window #1c1c1e; /* content background */
-@define-color hf_sidebar #262628; /* floating sidebar */
-@define-color hf_group #252527; /* grouped rows */
-@define-color hf_control #3a3a3c; /* push buttons, steppers */
+@define-color hf_window #1c1c1e;
+@define-color hf_sidebar #262628;
+@define-color hf_group #252527;
+@define-color hf_control #3a3a3c;
 @define-color hf_control_hover #444446;
 @define-color hf_field #1a1a1c;
+@define-color hf_popover #2c2c2e;
 @define-color hf_separator alpha(white, 0.07);
-@define-color hf_hairline alpha(white, 0.09);
+@define-color hf_hairline alpha(white, 0.1);
 @define-color hf_text alpha(white, 0.88);
 @define-color hf_muted alpha(white, 0.56);
-@define-color hf_accent #0a84ff; /* systemBlue (dark) for rings and glyphs */
-@define-color hf_accent_fill #1a6fd8; /* filled controls: keeps white text above 4.5:1 */
+@define-color hf_accent #0a84ff;
+@define-color hf_accent_fill #1a6fd8;
 @define-color hf_success #30d158;
 @define-color hf_destructive #ff6961;
 
@@ -25,13 +25,16 @@
 }
 #hype-settings .muted {
   color: @hf_muted;
+  font-size: 12px;
+}
+#hype-settings label.error {
+  color: @hf_destructive;
 }
 
-/* Sidebar: an inset, floating panel like macOS Sequoia. */
 #settings-sidebar {
   background: @hf_sidebar;
   border: 1px solid @hf_hairline;
-  border-radius: 12px;
+  border-radius: 10px;
   margin: 8px 0 8px 8px;
   padding: 10px 8px;
 }
@@ -52,7 +55,7 @@
 #hype-settings button.traffic label {
   color: transparent;
   transition: color 120ms ease-out;
-  margin: -1px 0; /* the 9px glyph's 13px line box would make the light 14x15 */
+  margin: -1px 0;
 }
 #hype-settings button.traffic:hover label {
   color: rgba(0, 0, 0, 0.6);
@@ -70,7 +73,7 @@
   background: #1fa533;
 }
 #hype-settings .brand {
-  margin: 0 5px 2px; /* logo.svg has a 3px transparent inset at 30px: ink lands on the tile column */
+  margin: 0 5px 2px;
 }
 #hype-settings .brand-name {
   font-size: 13px;
@@ -83,7 +86,7 @@
 #settings-navigation row {
   margin: 1px 0;
   padding: 5px 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   transition: background-color 120ms ease-out;
 }
 #settings-navigation row label {
@@ -93,24 +96,25 @@
 #settings-navigation row:hover {
   background: alpha(white, 0.06);
 }
+#settings-navigation row:active:not(:selected) {
+  background: alpha(white, 0.1);
+  transition: none;
+}
 #settings-navigation row:selected {
   background: @hf_accent_fill;
-  transition: none; /* selection lands on the first frame; the old row fades out */
+  transition: none;
 }
 #settings-navigation row:selected label {
   color: white;
-  font-weight: 500;
 }
 #settings-navigation row:focus-visible {
   outline: 2px solid alpha(@hf_accent, 0.7);
   outline-offset: -2px;
 }
-/* The accent ring vanishes on the accent fill. */
 #settings-navigation row:selected:focus-visible {
   outline-color: alpha(white, 0.75);
 }
 
-/* System Settings icon tiles: white glyph on a softly lit rounded square. */
 #hype-settings image.tile {
   color: white;
   padding: 4px;
@@ -132,27 +136,25 @@
 #hype-settings image.tile.indigo {
   background: linear-gradient(180deg, #7d7bf0, #4f4cd8);
 }
+#hype-settings image.tile.graphite {
+  background: linear-gradient(180deg, #636366, #48484a);
+}
 #settings-navigation row:selected image.tile {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 0 0 1px alpha(white, 0.4); /* keeps the blue tile apart from the blue selection */
+    0 0 0 1px alpha(white, 0.4);
 }
 
-/* Content sits directly on the window, like a macOS detail pane. */
 #settings-content {
   background: transparent;
 }
 #hype-settings .page-header {
-  padding: 14px 28px 8px;
+  padding: 14px 24px 8px;
 }
 #hype-settings .page-title {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.3px;
-}
-#hype-settings .status-badge {
-  color: @hf_muted;
-  font-size: 12px;
 }
 #hype-settings .status-dot {
   min-width: 7px;
@@ -170,21 +172,19 @@
   background: @hf_destructive;
 }
 #hype-settings .settings-page {
-  padding: 8px 28px 24px;
+  padding: 8px 24px 24px;
 }
 
-/* Grouped rows: rounded group, separators inset from the leading edge. */
 #hype-settings .section-title {
   font-size: 13px;
   font-weight: 600;
-  margin: 16px 15px 0;
+  margin: 16px 16px 0;
 }
 #hype-settings .section-title:first-child {
   margin-top: 0;
 }
 #hype-settings .settings-page > label.muted {
-  font-size: 12px;
-  margin: 0 15px;
+  margin: 0 16px;
 }
 #hype-settings .settings-panel {
   background: @hf_group;
@@ -192,41 +192,30 @@
   border-radius: 10px;
 }
 #hype-settings .setting-row {
-  margin-left: 14px;
-  padding: 9px 14px 9px 0;
+  margin-left: 15px;
+  padding: 8px 15px 8px 0;
+}
+#hype-settings .panel-body {
+  padding-bottom: 12px;
 }
 #hype-settings .setting-row + .setting-row,
-#hype-settings .panel-body + .setting-row {
+#hype-settings .setting-row + box:not(.setting-row) > :first-child,
+#hype-settings .settings-panel > box + box > .setting-row:first-child {
   border-top: 1px solid @hf_separator;
 }
 #hype-settings .setting-row > dropdown {
   min-width: 184px;
 }
+#hype-settings .setting-row > dropdown > button {
+  padding-right: 8px;
+}
+#hype-settings .setting-row > dropdown > button > box {
+  border-spacing: 4px;
+}
 #hype-settings stack > scrolledwindow > undershoot.top {
   border-top: 1px solid @hf_separator;
 }
-#hype-settings .panel-body > entry {
-  margin-top: 5px;
-}
-#hype-settings .setting-row + .panel-body {
-  padding-top: 0;
-}
-#hype-settings .row-title {
-  font-size: 13px;
-}
-#hype-settings .setting-row .muted,
-#hype-settings .panel-body .muted {
-  font-size: 12px;
-}
-#hype-settings .model-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-#hype-settings .panel-body {
-  padding: 10px 14px 12px;
-}
 
-/* Push buttons: filled, borderless, with a faint top highlight. */
 #hype-settings button {
   background: @hf_control;
   background-image: none;
@@ -242,7 +231,8 @@
   font-size: 13px;
   transition:
     background-color 100ms ease-out,
-    box-shadow 100ms ease-out;
+    box-shadow 100ms ease-out,
+    opacity 120ms ease-out;
 }
 #hype-settings button:hover {
   background: @hf_control_hover;
@@ -250,27 +240,24 @@
 #hype-settings button:active {
   background: #2e2e30;
   box-shadow: none;
-  transition: none; /* press lands on the first frame; release eases */
+  transition: none;
 }
 #hype-settings button.primary {
-  background-color: @hf_accent_fill; /* solid base under the gradient: no transparent frame on press */
-  background-image: linear-gradient(180deg, #2b7ef0, @hf_accent_fill);
+  background: @hf_accent_fill;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  padding: 4px 16px;
 }
 #hype-settings button.primary label {
   color: white;
   font-weight: 500;
 }
 #hype-settings button.primary:hover {
-  background-image: linear-gradient(180deg, #3a88f4, #1f78e4);
+  background: #2075de;
 }
 #hype-settings button.primary:active {
-  background-image: none;
-  background-color: #155fc0;
+  background: #155fc0;
 }
 #hype-settings button.destructive-action label {
-  color: @hf_destructive;
+  color: #ff938c;
 }
 #hype-settings button:disabled {
   background: alpha(white, 0.06);
@@ -281,14 +268,15 @@
 #hype-settings popover modelbutton:disabled label {
   color: alpha(white, 0.3);
 }
+#hype-settings button.saved,
 #hype-settings button.primary.saved {
   background: alpha(@hf_success, 0.16);
 }
+#hype-settings button.saved label,
 #hype-settings button.primary.saved label {
   color: @hf_success;
 }
 
-/* Focus: a plain accent outline, no glow. */
 #hype-settings button:focus-visible,
 #hype-settings switch:focus-visible {
   outline: 2px solid alpha(@hf_accent, 0.7);
@@ -297,16 +285,16 @@
 
 #hype-settings entry {
   background: @hf_field;
-  border: 1px solid alpha(white, 0.1);
+  border: 1px solid @hf_hairline;
   border-radius: 6px;
   box-shadow: none;
   color: @hf_text;
   caret-color: @hf_accent;
-  padding: 4px 10px;
+  padding: 4px 8px;
   min-height: 18px;
   transition: border-color 100ms ease-out;
 }
-/* GtkEntry and GtkSpinButton never take :focus; their inner text node does. */
+
 #hype-settings entry:focus-within,
 #hype-settings spinbutton:focus-within,
 #hype-settings .text-editor:focus-within {
@@ -318,14 +306,13 @@
   color: white;
 }
 
-/* macOS switch: accent when on, translucent track when off. */
 #hype-settings switch {
   background: alpha(white, 0.16);
   border: none;
   border-radius: 999px;
   min-width: 34px;
   min-height: 20px;
-  transition: background-color 80ms ease-out; /* GTK starts :checked only after the ~100ms knob slide */
+  transition: background-color 80ms ease-out;
 }
 #hype-settings switch:checked {
   background: @hf_accent_fill;
@@ -341,24 +328,28 @@
   min-width: 16px;
   margin: 2px;
 }
-#hype-settings switch:disabled {
+#hype-settings switch:disabled,
+#hype-settings entry:disabled,
+#hype-settings spinbutton:disabled,
+#hype-settings .text-editor:disabled {
   opacity: 0.45;
 }
 
 #hype-settings .settings-footer {
-  padding: 12px 28px;
+  padding: 8px 24px;
+  min-height: 36px;
   border-top: 1px solid @hf_separator;
 }
-#hype-settings .settings-footer .error {
-  color: @hf_destructive;
+#hype-settings .settings-footer button {
+  min-width: 93px;
 }
-#hype-settings .settings-footer button.primary {
-  min-width: 85px; /* "Save changes" width: "Saved" must not move the button */
+#hype-settings .settings-footer button.clean {
+  opacity: 0;
 }
 
 #hype-settings .text-editor {
   background: @hf_field;
-  border: 1px solid alpha(white, 0.1);
+  border: 1px solid @hf_hairline;
   border-radius: 6px;
   transition: border-color 100ms ease-out;
 }
@@ -371,11 +362,10 @@
   font-size: 13px;
 }
 
-/* Stepper: one control instead of three boxes. */
 #hype-settings spinbutton {
   background: @hf_field;
   color: @hf_text;
-  border: 1px solid alpha(white, 0.1);
+  border: 1px solid @hf_hairline;
   border-radius: 6px;
   box-shadow: none;
   min-height: 26px;
@@ -383,14 +373,14 @@
 }
 #hype-settings spinbutton > text {
   min-width: 34px;
-  padding: 0 4px 0 10px;
+  padding: 0 4px 0 8px;
 }
 #hype-settings spinbutton > button {
   background: transparent;
-  border-left: 1px solid alpha(white, 0.1);
+  border-left: 1px solid @hf_hairline;
   border-radius: 0;
   box-shadow: none;
-  padding: 3px 9px;
+  padding: 4px 8px;
   color: @hf_muted;
 }
 #hype-settings spinbutton button:last-child {
@@ -400,8 +390,15 @@
   background: alpha(white, 0.06);
   color: @hf_text;
 }
+#hype-settings spinbutton > button:active {
+  background: alpha(white, 0.14);
+  transition: none;
+}
+#hype-settings spinbutton > button:disabled {
+  background: transparent;
+  color: alpha(white, 0.3);
+}
 
-/* Overlay scrollbars, thin and quiet. */
 #hype-settings scrollbar {
   background: transparent;
   border: none;
@@ -418,8 +415,8 @@
 }
 
 tooltip.background {
-  background: #2c2c2e;
-  border: 1px solid alpha(white, 0.1);
+  background: @hf_popover;
+  border: 1px solid @hf_hairline;
   border-radius: 6px;
 }
 tooltip label {
@@ -427,26 +424,24 @@ tooltip label {
   font-size: 12px;
 }
 
-/* DropDown menus: popovers reset the font and take the system theme's colours otherwise. */
 #hype-settings popover {
   font-family: "Noto Sans", sans-serif;
   font-size: 13px;
   color: @hf_text;
 }
 #hype-settings popover > contents {
-  background: #2c2c2e;
-  border: 1px solid alpha(white, 0.1);
-  border-radius: 8px;
+  background: @hf_popover;
+  border: 1px solid @hf_hairline;
+  border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   padding: 4px;
 }
-/* The emoji chooser's grid is a .view: without this it keeps the theme's base colour. */
 #hype-settings popover .view {
   background: transparent;
 }
 #hype-settings popover > arrow {
-  background: #2c2c2e;
-  border: 1px solid alpha(white, 0.1);
+  background: @hf_popover;
+  border: 1px solid @hf_hairline;
 }
 #hype-settings popover listview {
   background: transparent;
@@ -455,12 +450,12 @@ tooltip label {
 }
 #hype-settings popover listview > row {
   color: @hf_text;
-  border-radius: 5px;
+  border-radius: 6px;
   padding: 4px 8px;
-  outline: none; /* the hover fill marks the keyboard row too */
+  outline: none;
 }
 #hype-settings popover listview > row:selected {
-  background: transparent; /* the check mark shows the current choice, like a macOS popup */
+  background: transparent;
 }
 #hype-settings popover listview > row:hover,
 #hype-settings popover listview > row:focus-visible,

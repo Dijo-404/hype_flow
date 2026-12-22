@@ -84,7 +84,6 @@ def configurations(prompt):
 
 
 def keywords(records):
-    # Fixed public-reference terms; this is not a personalized jargon experiment.
     counts = Counter(
         word
         for row in records
@@ -169,7 +168,6 @@ def session_configurations(args, root):
         if (original.parent / name).is_file():
             (root / name).symlink_to(original.parent / name)
     result = []
-    # Pinned sherpa session.cc supports these keys without a patched runtime.
     for name, entry in [
         ("ort-arena-off", "EnableCpuMemArena=0"),
         ("ort-pattern-off", "EnableMemPattern=0"),
@@ -273,7 +271,6 @@ def sanity(args, records, root):
             errors[label] += result["raw_scores"]["whisper"]["errors"]
             if label == "greedy":
                 words += result["raw_scores"]["whisper"]["reference_words"]
-            # Ground-truth words become prompts; retain only aggregate sanity results.
             (args.out / f"sanity-{index}-{label}.json").unlink()
     if words == 0:
         raise ValueError(

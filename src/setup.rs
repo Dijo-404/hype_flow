@@ -12,7 +12,7 @@ use std::{
     env,
     ffi::{CString, OsStr},
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawFd},
     path::{Component, Path, PathBuf},
     process::Command,
@@ -32,7 +32,20 @@ pub const MODEL_FILES: &[&str] = &[
     "joiner.int8.onnx",
     "tokens.txt",
 ];
-pub const MODEL_BYTES: u64 = 663_043_117;
+const QUANTIZED_FILES: &[&str] = &[
+    rebuild::MODEL,
+    rebuild::WEIGHTS,
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+];
+const SESSION_FILE: &str = "setup-session.cfg";
+const SESSION: &str = "EnableCpuMemArena=0\nEnableMemPattern=0\n";
+const MODEL_BYTES: u64 = 663_043_117;
+const PUBLISHED_ENCODER_BYTES: u64 = 654_040_552;
+const RUNTIME_ROOM: u64 = 150_000_000;
+const STAGE_PREFIX: &str = ".setup-";
+const ACTIVATING: &str = "activating";
 const LOW_MEMORY_BYTES: u64 = 136_490_421;
 const LOW_MEMORY_NAME: &str = "parakeet-110m-en-int8";
 const LOW_MEMORY_SHA256: &str = "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b";
@@ -47,9 +60,26 @@ pub struct ModelSpec {
     pub feature_dim: u32,
     pub boosting: bool,
     files: &'static [&'static str],
-    pub(crate) label: &'static str,
     archive: &'static str,
     sha256: &'static str,
+}
+
+impl ModelSpec {
+    pub fn installed_bytes(&self) -> u64 {
+        self.bytes_on(rebuild::supported())
+    }
+
+    fn bytes_on(&self, vnni: bool) -> u64 {
+        if vnni && self.name == MODEL_NAME {
+            self.with_encoder(rebuild::MODEL_BYTES + rebuild::WEIGHTS_BYTES)
+        } else {
+            self.bytes
+        }
+    }
+
+    fn with_encoder(&self, bytes: u64) -> u64 {
+        self.bytes - PUBLISHED_ENCODER_BYTES + bytes
+    }
 }
 
 pub fn model_spec(variant: &str) -> Result<ModelSpec> {
@@ -60,7 +90,6 @@ pub fn model_spec(variant: &str) -> Result<ModelSpec> {
             feature_dim: 128,
             boosting: true,
             files: MODEL_FILES,
-            label: "Parakeet Unified English INT8",
             archive: "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2",
             sha256: MODEL_SHA256,
         },
@@ -70,7 +99,6 @@ pub fn model_spec(variant: &str) -> Result<ModelSpec> {
             feature_dim: 80,
             boosting: false,
             files: MODEL_FILES,
-            label: "Parakeet 110M TDT English INT8",
             archive: "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2",
             sha256: LOW_MEMORY_SHA256,
         },
@@ -80,7 +108,6 @@ pub fn model_spec(variant: &str) -> Result<ModelSpec> {
             feature_dim: 80,
             boosting: false,
             files: CTC_FILES,
-            label: "Parakeet 110M CTC English INT8",
             archive: "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2",
             sha256: "17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b",
         },
@@ -104,12 +131,26 @@ pub(crate) fn variant_for_path(model: &Path) -> &'static str {
 pub fn model_files(model: &Path) -> &'static [&'static str] {
     if variant_for_path(model) == "parakeet-ctc" {
         CTC_FILES
+    } else if fs::metadata(model.join(rebuild::MODEL))
+        .is_ok_and(|info| info.len() == rebuild::MODEL_BYTES)
+    {
+        QUANTIZED_FILES
     } else {
         MODEL_FILES
     }
 }
 
-pub const NATIVE_VERSION: &str = "9";
+pub fn provider(values: &Config) -> String {
+    let session = Path::new(&values.model).join(SESSION_FILE);
+    let owned = fs::symlink_metadata(&session).is_ok_and(|info| info.is_file());
+    if values.provider == "cpu" && owned {
+        format!("cpu:{}", session.display())
+    } else {
+        values.provider.clone()
+    }
+}
+
+pub const NATIVE_VERSION: &str = "10";
 const TOKENIZER_REVISION: &str = "7a16ff98b72e5b0beba6f182a5357c704d977b15";
 const TOKENIZER_SHA256: &str = "07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9";
 const AUDIO_MODELS: &[(&str, &str, &str)] = &[
@@ -124,6 +165,70 @@ const AUDIO_MODELS: &[(&str, &str, &str)] = &[
         "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
     ),
 ];
+
+const GRAMMAR_NAME: &str = "og-gector-bert-en-int8";
+const GRAMMAR_URL: &str = "https://huggingface.co/zazzn/og-gector-bert-en/resolve/fbf135d47616fa5063d59b50040d3928aa841646";
+const GRAMMAR_FILES: &[(&str, &str)] = &[
+    (
+        "NOTICE",
+        "2dde462e76036ad7e1301b106f4cb3672e65fbdb3d5c0b986ce5b9aa20d34dab",
+    ),
+    (
+        "labels.json",
+        "e7d67208e7b26ccb0a93a6544516b5e06938b30fe18e36648e865a1fcc379a02",
+    ),
+    (
+        "vocab.txt",
+        "eeaa9875b23b04b4c54ef759d03db9d1ba1554838f8fb26c5d96fa551df93d02",
+    ),
+    (
+        "verb-form-vocab.txt",
+        "5906804ec8a1acd8cbfc2918522bf429ce5edded8bbc46ffc2be861d280d3abf",
+    ),
+    (
+        "model.int8.onnx",
+        "6065fc5d6e10f33f485bc43dd59bda892454e4ed7cf9bd6f7e5e50b4e42b4e4f",
+    ),
+];
+
+pub fn grammar_dir(values: &Config) -> PathBuf {
+    Path::new(&values.model).with_file_name(GRAMMAR_NAME)
+}
+
+pub fn grammar_ready(values: &Config) -> bool {
+    let directory = grammar_dir(values);
+    GRAMMAR_FILES
+        .iter()
+        .all(|(name, _)| non_empty(&directory.join(name)))
+}
+
+pub fn install_grammar(values: &Config, progress: impl Fn(&str)) -> Result<bool> {
+    let lock = setup_lock(&data_dir(), "grammar.lock")?;
+    if lock.try_lock().is_err() {
+        return Ok(false);
+    }
+    let directory = grammar_dir(values);
+    for (name, expected) in GRAMMAR_FILES {
+        let path = directory.join(name);
+        if path.is_file() && checksum(&path)? != *expected {
+            fs::remove_file(path)?;
+        }
+    }
+    if grammar_ready(values) {
+        return Ok(false);
+    }
+    let client = client()?;
+    for (name, expected) in GRAMMAR_FILES {
+        download(
+            &client,
+            &format!("{GRAMMAR_URL}/{name}"),
+            &directory.join(name),
+            expected,
+            &progress,
+        )?;
+    }
+    Ok(true)
+}
 
 pub fn assets_ready(values: &Config) -> bool {
     let model = Path::new(&values.model);
@@ -143,7 +248,6 @@ pub fn assets_ready(values: &Config) -> bool {
         })
 }
 
-// An interrupted extraction can leave zero-length files that setup must repair.
 fn non_empty(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
@@ -165,9 +269,8 @@ fn download(
         .file_name()
         .context("Missing asset filename")?
         .to_string_lossy();
-    let verified = format!("Verified {name}");
     if path.is_file() && checksum(path)? == expected {
-        progress(&verified);
+        progress("Download checked");
         return Ok(());
     }
     fs::create_dir_all(path.parent().context("Missing asset directory")?)?;
@@ -182,10 +285,7 @@ fn download(
         Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error.into()),
     };
-    progress(&format!(
-        "Downloading {name} (resuming at {} MiB)",
-        offset / 1_048_576
-    ));
+    progress("Downloading…");
 
     let mut response = loop {
         let mut request = client.get(url);
@@ -196,7 +296,7 @@ fn download(
         if offset != 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
             if checksum(&partial)? == expected {
                 fs::rename(&partial, path)?;
-                progress(&verified);
+                progress("Download checked");
                 return Ok(());
             }
             offset = 0;
@@ -216,6 +316,14 @@ fn download(
         );
     }
     let mut downloaded = if append { offset } else { 0 };
+    let total = response.content_length().map(|length| downloaded + length);
+    let report = |downloaded: u64| {
+        progress(&match total {
+            Some(total) => format!("Downloading… {}%", downloaded * 100 / total.max(1)),
+            None => format!("Downloading… {} MB", downloaded / 1_000_000),
+        });
+    };
+    report(downloaded);
     let mut last_update = Instant::now();
     let mut output = OpenOptions::new()
         .create(true)
@@ -233,8 +341,8 @@ fn download(
         }
         output.write_all(&block[..count])?;
         downloaded += count as u64;
-        if last_update.elapsed() >= Duration::from_secs(5) {
-            progress(&format!("Downloaded {} MiB", downloaded / 1_048_576));
+        if last_update.elapsed() >= Duration::from_secs(1) {
+            report(downloaded);
             last_update = Instant::now();
         }
     }
@@ -244,7 +352,7 @@ fn download(
         bail!("SHA-256 mismatch for {name}; rejected download");
     }
     fs::rename(partial, path)?;
-    progress(&verified);
+    progress("Download checked");
     Ok(())
 }
 
@@ -354,35 +462,29 @@ fn extract_model(archive: &Path, model: &Path, files: &[&str], expected_bytes: u
     Ok(())
 }
 
-// Extraction wrote these exact sizes from a verified archive, so matching sizes avoid rehashing it.
 fn model_installed(model: &Path, specification: &ModelSpec) -> bool {
-    let extra = if rebuilds_encoder(specification) {
-        rebuild::EXTRA_BYTES
-    } else {
-        0
-    };
-    model_has_bytes(model, specification, specification.bytes + extra)
+    model_has_bytes(model, specification, specification.installed_bytes())
 }
 
-/// An older worker still runs, so only setup replaces it.
 fn worker_differs(shipped: &Path, installed: &Path) -> bool {
     matches!((fs::read(shipped), fs::read(installed)), (Ok(shipped), Ok(installed)) if shipped != installed)
 }
 
-/// The published encoder is slower with VNNI, and the rebuilt one is less accurate without it.
 fn wrong_encoder_for_cpu(model: &Path, specification: &ModelSpec, vnni: bool) -> bool {
-    let extra = if vnni { 0 } else { rebuild::EXTRA_BYTES };
     specification.name == MODEL_NAME
-        && model_has_bytes(model, specification, specification.bytes + extra)
-}
-
-fn rebuilds_encoder(specification: &ModelSpec) -> bool {
-    specification.name == MODEL_NAME && rebuild::supported()
+        && [
+            specification.bytes,
+            specification.with_encoder(rebuild::SIGNED_BYTES),
+            specification.bytes_on(true),
+        ]
+        .into_iter()
+        .any(|bytes| {
+            bytes != specification.bytes_on(vnni) && model_has_bytes(model, specification, bytes)
+        })
 }
 
 fn model_has_bytes(model: &Path, specification: &ModelSpec, bytes: u64) -> bool {
-    specification
-        .files
+    model_files(model)
         .iter()
         .map(|name| {
             fs::metadata(model.join(name))
@@ -395,6 +497,58 @@ fn model_has_bytes(model: &Path, specification: &ModelSpec, bytes: u64) -> bool 
         && (!specification.boosting
             || fs::metadata(model.join("bpe.vocab"))
                 .is_ok_and(|info| info.is_file() && info.len() > 0))
+}
+
+fn fresh_install_room(specification: &ModelSpec, vnni: bool, cached: u64) -> u64 {
+    let unpacked = if vnni && specification.name == MODEL_NAME {
+        specification.bytes
+    } else {
+        0
+    };
+    let archive = specification.bytes / 5 * 4;
+    specification.bytes_on(vnni) + unpacked + archive.saturating_sub(cached)
+}
+
+fn remove_interrupted_setups(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .as_bytes()
+            .starts_with(STAGE_PREFIX.as_bytes())
+            && !exists(&entry.path().join(ACTIVATING))?
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn write_session(folder: &Path) -> Result<()> {
+    let mut staged = NamedTempFile::new_in(folder)?;
+    staged.write_all(SESSION.as_bytes())?;
+    staged.persist(folder.join(SESSION_FILE))?;
+    Ok(())
+}
+
+fn ensure_space(root: &Path, needed: u64) -> Result<()> {
+    let path = CString::new(root.as_os_str().as_bytes())?;
+    let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is NUL-terminated, and statvfs fills disk before it returns zero.
+    let disk = unsafe {
+        if libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error()).context("Could not check free disk space");
+        }
+        disk.assume_init()
+    };
+    let free = disk.f_bavail * disk.f_frsize;
+    ensure!(
+        free >= needed,
+        "Speech setup needs {} MB of free disk space, but only {} MB is free",
+        needed / 1_000_000,
+        free / 1_000_000
+    );
+    Ok(())
 }
 
 fn exists(path: &Path) -> Result<bool> {
@@ -427,7 +581,6 @@ impl Rename {
         };
         let source_c = CString::new(source.as_os_str().as_bytes())?;
         let target_c = CString::new(target.as_os_str().as_bytes())?;
-        // Keep the active pathname available throughout replacement.
         if unsafe {
             libc::renameat2(
                 libc::AT_FDCWD,
@@ -513,8 +666,35 @@ pub fn ensure_installed(values: &Config) -> Result<()> {
         managed,
         "The configured speech model or worker uses a custom path. Repair it or choose a managed model in Hype Flow settings."
     );
-    install_variant(&values.model_variant, |message| println!("{message}"))?;
+    let terminal = io::stdout().is_terminal();
+    let clear = if terminal { "\x1b[K" } else { "" };
+    install_variant(&values.model_variant, |message| {
+        if !message.starts_with("Downloading… ") {
+            println!("{clear}{message}");
+        } else if terminal {
+            print!("{clear}{message}\r");
+            let _ = io::stdout().flush();
+        }
+    })?;
     Ok(())
+}
+
+fn setup_lock(root: &Path, name: &str) -> Result<File> {
+    fs::create_dir_all(root)?;
+    Ok(OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join(name))?)
+}
+
+fn client() -> Result<Client> {
+    Ok(Client::builder()
+        .user_agent("hype-flow-setup/0.1")
+        .timeout(Duration::from_secs(60))
+        .build()?)
 }
 
 pub fn install_variant(variant: &str, progress: impl Fn(&str)) -> Result<(String, String)> {
@@ -529,20 +709,9 @@ pub fn install_variant(variant: &str, progress: impl Fn(&str)) -> Result<(String
         "Rust speech worker is missing. Build and install the complete Cargo workspace, then retry."
     );
     let root = data_dir();
-    fs::create_dir_all(&root)?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(root.join("setup.lock"))?;
+    let lock = setup_lock(&root, "setup.lock")?;
     lock.try_lock().context("Speech setup is already running")?;
-
-    let client = Client::builder()
-        .user_agent("hype-flow-setup/0.1")
-        .timeout(Duration::from_secs(60))
-        .build()?;
+    let client = client()?;
     install_from(
         &root,
         &specification,
@@ -559,7 +728,27 @@ fn install_from(
     fetch: impl Fn(&str, &Path, &str) -> Result<()>,
     progress: &impl Fn(&str),
 ) -> Result<(String, String)> {
+    remove_interrupted_setups(root)?;
+    let models = root.join("models");
     let downloads = root.join("downloads");
+    let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
+    let model_target = models.join(specification.name);
+    let reuse_model = model_installed(&model_target, specification);
+    let rebuilds = specification.name == MODEL_NAME && rebuild::supported();
+    let upgrades = rebuilds && wrong_encoder_for_cpu(&model_target, specification, true);
+    let room = if reuse_model {
+        0
+    } else if upgrades {
+        specification.installed_bytes()
+    } else {
+        let cached = [&model_archive, &model_archive.with_extension("bz2.part")]
+            .into_iter()
+            .filter_map(|path| fs::metadata(path).ok())
+            .map(|info| info.len())
+            .sum();
+        fresh_install_room(specification, rebuild::supported(), cached)
+    };
+    ensure_space(root, RUNTIME_ROOM + room)?;
     let archive = downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2"));
     fetch(
         &format!(
@@ -569,23 +758,15 @@ fn install_from(
         BACKEND_SHA256,
     )?;
     let backend = root.join("backend");
-    let models = root.join("models");
-    let model_target = models.join(specification.name);
-    // A stale worker or audio model alone must not unpack the speech model again.
-    let reuse_model = model_installed(&model_target, specification);
-    let stage = Builder::new().prefix(".parakeet-").tempdir_in(root)?;
-    let rebuilt = stage.path().join("encoder.rebuilt");
+    let stage = Builder::new().prefix(STAGE_PREFIX).tempdir_in(root)?;
+    let model = stage.path().join("model");
     let rebuild_from = |source: &Path| {
-        progress("Optimizing the speech model for this CPU");
-        rebuild::encoder(&source.join(MODEL_FILES[0]), &rebuilt)
+        progress("Preparing the model for this computer");
+        fs::create_dir_all(&model)?;
+        rebuild::encoder(source, &model)
     };
-    // An intact published model needs no download. A damaged one falls back to the archive.
-    let published = !reuse_model
-        && rebuilds_encoder(specification)
-        && model_has_bytes(&model_target, specification, specification.bytes)
-        && rebuild_from(&model_target).is_ok();
-    let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
-    if !reuse_model && !published {
+    let upgraded = upgrades && rebuild_from(&model_target.join(rebuild::MODEL)).is_ok();
+    if !reuse_model && !upgraded {
         fetch(
             &format!(
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{}",
@@ -602,32 +783,27 @@ fn install_from(
     }
 
     let runtime = stage.path().join("runtime");
-    let model = stage.path().join("model");
-    progress("Installing speech runtime");
+    progress("Setting up…");
     extract_runtime(&archive, &runtime)?;
     stage_worker(&runtime, shipped_worker)?;
     if !reuse_model {
-        progress(&format!("Installing {}", specification.label));
-        if published {
-            fs::create_dir(&model)?;
-        } else {
+        if !upgraded {
+            if exists(&model)? {
+                fs::remove_dir_all(&model)?;
+            }
             extract_model(
                 &model_archive,
                 &model,
                 specification.files,
                 specification.bytes,
             )?;
-        }
-        if rebuilds_encoder(specification) {
-            if !published {
-                if exists(&rebuilt)? {
-                    fs::remove_file(&rebuilt)?;
-                }
-                rebuild_from(&model)?;
+            if rebuilds {
+                let published = stage.path().join("published.onnx");
+                fs::rename(model.join(rebuild::MODEL), &published)?;
+                rebuild_from(&published)?;
             }
-            fs::rename(&rebuilt, model.join(MODEL_FILES[0]))?;
         }
-        if specification.boosting && !published {
+        if specification.boosting && !upgraded {
             let tokenizer = downloads.join("parakeet-unified-tokenizer.model");
             fetch(
                 &format!(
@@ -644,11 +820,18 @@ fn install_from(
             for entry in fs::read_dir(&model_target)? {
                 let entry = entry?;
                 let staged = model.join(entry.file_name());
-                if entry.path().is_file() && !exists(&staged)? {
+                let replaced = [rebuild::WEIGHTS, SESSION_FILE].map(OsStr::new);
+                if entry.path().is_file()
+                    && !replaced.contains(&entry.file_name().as_os_str())
+                    && !exists(&staged)?
+                {
                     fs::copy(entry.path(), staged)?;
                 }
             }
         }
+    }
+    if rebuilds {
+        write_session(if reuse_model { &model_target } else { &model })?;
     }
 
     let runtime_target = backend.join("parakeet");
@@ -665,20 +848,19 @@ fn install_from(
     if !reuse_model {
         targets.push((model, model_target));
     }
+    File::create_new(stage.path().join(ACTIVATING))?;
     let staged = File::open(stage.path())?;
     // Flush staged files first so a power loss cannot leave empty files active.
     if unsafe { libc::syncfs(staged.as_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error()).context("Could not flush staged speech files");
     }
     activate(stage, &targets)?;
-    if published {
-        // The published encoder can be downloaded again, so do not keep a second copy.
+    if upgraded {
         let previous = models.join(format!("{}.previous", specification.name));
         if !previous.is_symlink() {
-            let _ = fs::remove_file(previous.join(MODEL_FILES[0]));
+            let _ = fs::remove_file(previous.join(rebuild::MODEL));
         }
     }
-    // The verified archive is fully extracted; keeping it would double the model's disk use.
     let _ = fs::remove_file(&model_archive);
     progress("Speech model ready");
     Ok((model_path, server_path))
@@ -724,11 +906,9 @@ mod tests {
             ..Config::default()
         };
         assert!(assets_ready(&values));
-        // Older workers lack revision 9's memory savings, so setup must replace them.
         fs::write(server.with_file_name("recognizer.version"), "8\n").unwrap();
         assert!(!assets_ready(&values));
         fs::write(server.with_file_name("recognizer.version"), NATIVE_VERSION).unwrap();
-        // A zero-length file left by an interrupted extraction is not ready.
         fs::write(model.join(MODEL_FILES[0]), b"").unwrap();
         assert!(!assets_ready(&values));
         fs::write(model.join(MODEL_FILES[0]), b"fixture").unwrap();
@@ -772,7 +952,6 @@ mod tests {
         let valid = root.path().join("valid");
         extract_model(&archive, &valid, MODEL_FILES, 4).unwrap();
         assert!(!valid.join("bpe.vocab").exists());
-        // A reinstall for a stale worker reuses an intact model instead of unpacking it again.
         let mut installed = ModelSpec {
             bytes: 4,
             ..model_spec("low-memory").unwrap()
@@ -801,7 +980,6 @@ mod tests {
         );
         let mut builder = tar::Builder::new(compressed);
         let mut header = tar::Header::new_gnu();
-        // Header::set_path refuses "..", so write the raw name a hostile archive would carry.
         let name = format!("{RUNTIME_NAME}/lib/../../escaped");
         header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
         header.set_size(1);
@@ -904,22 +1082,160 @@ mod tests {
     #[test]
     fn encoder_form_must_match_the_cpu() {
         let root = tempfile::tempdir().unwrap();
-        let specification = ModelSpec {
-            bytes: 4,
-            boosting: false,
-            ..model_spec("unified").unwrap()
+        let specification = model_spec("unified").unwrap();
+        let sized = |name: &str, bytes| {
+            File::create(root.path().join(name))
+                .unwrap()
+                .set_len(bytes)
+                .unwrap();
         };
-        for name in MODEL_FILES {
-            fs::write(root.path().join(name), b"x").unwrap();
+        let rest = MODEL_BYTES - PUBLISHED_ENCODER_BYTES;
+        for (name, bytes) in [
+            ("decoder.int8.onnx", rest - 2),
+            ("joiner.int8.onnx", 1),
+            ("tokens.txt", 1),
+            ("bpe.vocab", 1),
+        ] {
+            sized(name, bytes);
         }
         let wrong = |vnni| wrong_encoder_for_cpu(root.path(), &specification, vnni);
+        sized(rebuild::MODEL, PUBLISHED_ENCODER_BYTES);
         assert!(wrong(true) && !wrong(false));
-        let encoder = File::create(root.path().join(MODEL_FILES[0])).unwrap();
-        encoder.set_len(1 + rebuild::EXTRA_BYTES).unwrap();
-        assert!(!wrong(true) && wrong(false));
-        // A user's own encoder in the managed folder is never replaced.
-        encoder.set_len(9).unwrap();
+        sized(rebuild::MODEL, rebuild::SIGNED_BYTES);
+        assert!(wrong(true) && wrong(false));
+        sized(rebuild::MODEL, 9);
         assert!(!wrong(true) && !wrong(false));
+
+        sized(rebuild::MODEL, rebuild::MODEL_BYTES);
+        assert!(!wrong(true) && !wrong(false));
+        assert!(!model_installed(root.path(), &specification));
+        sized(rebuild::WEIGHTS, rebuild::WEIGHTS_BYTES);
+        assert!(!wrong(true) && wrong(false));
+        assert_eq!(model_files(root.path()), QUANTIZED_FILES);
+        assert_eq!(
+            model_installed(root.path(), &specification),
+            rebuild::supported()
+        );
+    }
+
+    #[test]
+    fn setup_settings_apply_only_to_the_default_provider() {
+        let root = tempfile::tempdir().unwrap();
+        let mut values = Config {
+            model: root.path().to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        assert_eq!(provider(&values), "cpu");
+        let session = root.path().join(SESSION_FILE);
+        fs::write(&session, SESSION).unwrap();
+        assert_eq!(provider(&values), format!("cpu:{}", session.display()));
+        values.provider = "cpu:/own.cfg".into();
+        assert_eq!(provider(&values), "cpu:/own.cfg");
+        values.provider = "cpu".into();
+        fs::remove_file(&session).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &session).unwrap();
+        assert_eq!(provider(&values), "cpu");
+    }
+
+    #[test]
+    fn a_full_disk_is_reported_before_any_work() {
+        let root = tempfile::tempdir().unwrap();
+        let specification = ModelSpec {
+            bytes: 1 << 60,
+            ..model_spec("low-memory").unwrap()
+        };
+        let error = install_from(
+            root.path(),
+            &specification,
+            Path::new("unused"),
+            |_, _, _| bail!("Download started"),
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("free disk space"), "{error:#}");
+    }
+
+    #[test]
+    fn disk_check_counts_only_what_a_fresh_install_writes() {
+        let unified = model_spec("unified").unwrap();
+        let megabytes =
+            |vnni, cached| (RUNTIME_ROOM + fresh_install_room(&unified, vnni, cached)) / 1_000_000;
+        assert_eq!(megabytes(true, 0), 1_721);
+        assert_eq!(megabytes(true, 501_000_000), 1_220);
+        assert_eq!(megabytes(false, 0), 1_343);
+        assert_eq!(megabytes(false, 600_000_000), 813);
+    }
+
+    #[test]
+    fn setup_repairs_the_settings_file_and_clears_interrupted_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        write_archive(
+            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+        );
+        let specification = model_spec("unified").unwrap();
+        let model = root.path().join("models").join(specification.name);
+        fs::create_dir_all(&model).unwrap();
+        let encoder = if rebuild::supported() {
+            File::create(model.join(rebuild::WEIGHTS))
+                .unwrap()
+                .set_len(rebuild::WEIGHTS_BYTES)
+                .unwrap();
+            rebuild::MODEL_BYTES
+        } else {
+            PUBLISHED_ENCODER_BYTES
+        };
+        for (name, bytes) in [
+            (rebuild::MODEL, encoder),
+            (
+                "decoder.int8.onnx",
+                MODEL_BYTES - PUBLISHED_ENCODER_BYTES - 2,
+            ),
+            ("joiner.int8.onnx", 1),
+            ("tokens.txt", 1),
+            ("bpe.vocab", 1),
+        ] {
+            let file = File::create(model.join(name)).unwrap();
+            file.set_len(bytes).unwrap();
+        }
+        assert!(model_installed(&model, &specification));
+        let own = root.path().join("own.cfg");
+        fs::write(&own, "own").unwrap();
+        let session = model.join(SESSION_FILE);
+        std::os::unix::fs::symlink(&own, &session).unwrap();
+        let interrupted = root.path().join(".setup-interrupted");
+        let saved = root.path().join(".setup-saved");
+        fs::create_dir_all(interrupted.join("model")).unwrap();
+        fs::create_dir(&saved).unwrap();
+        fs::write(saved.join(ACTIVATING), "").unwrap();
+        let worker = root.path().join("shipped-worker");
+        build_probe_worker(&worker);
+        install_from(
+            root.path(),
+            &specification,
+            &worker,
+            |_, _, _| Ok(()),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "own");
+        if rebuild::supported() {
+            assert!(!session.is_symlink());
+            assert_eq!(fs::read_to_string(&session).unwrap(), SESSION);
+        }
+        assert!(!interrupted.exists() && saved.exists());
+        let stages = fs::read_dir(root.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGE_PREFIX)
+            });
+        assert_eq!(stages.count(), 1);
     }
 
     #[test]
@@ -985,6 +1301,88 @@ mod tests {
         );
         assert!(runtime.join("lib/libfixture.so").is_file());
         assert!(!model_archive.exists());
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_working_model() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        write_archive(
+            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+        );
+        let specification = model_spec("unified").unwrap();
+        let model = root.path().join("models").join(specification.name);
+        fs::create_dir_all(&model).unwrap();
+        for (name, bytes) in [
+            (rebuild::MODEL, specification.bytes - 3),
+            ("decoder.int8.onnx", 1),
+            ("joiner.int8.onnx", 1),
+            ("tokens.txt", 1),
+            ("bpe.vocab", 1),
+        ] {
+            let file = File::create(model.join(name)).unwrap();
+            file.set_len(bytes).unwrap();
+        }
+        let encoder = model.join(rebuild::MODEL);
+        fs::set_permissions(encoder, fs::Permissions::from_mode(0o000)).unwrap();
+        let worker = root.path().join("shipped-worker");
+        build_probe_worker(&worker);
+        let result = install_from(
+            root.path(),
+            &specification,
+            &worker,
+            |url, _, _| {
+                ensure!(!url.ends_with(specification.archive), "offline");
+                Ok(())
+            },
+            &|_| {},
+        );
+        assert_eq!(result.is_err(), rebuild::supported());
+        assert!(model_has_bytes(&model, &specification, specification.bytes));
+        assert!(!model.join(rebuild::WEIGHTS).exists());
+    }
+
+    #[test]
+    #[ignore = "needs an installed INT8 Unified model folder in HYPE_FLOW_INT8_MODEL"]
+    fn upgrades_an_installed_model_without_a_download() {
+        let root = tempfile::tempdir_in(".").unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        write_archive(
+            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+        );
+        let specification = model_spec("unified").unwrap();
+        let model = root.path().join("models").join(specification.name);
+        fs::create_dir_all(&model).unwrap();
+        let source = env::var_os("HYPE_FLOW_INT8_MODEL").unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), model.join(entry.file_name())).unwrap();
+        }
+        let worker = root.path().join("shipped-worker");
+        build_probe_worker(&worker);
+        assert!(wrong_encoder_for_cpu(&model, &specification, true));
+        install_from(
+            root.path(),
+            &specification,
+            &worker,
+            |url, _, _| {
+                ensure!(!url.ends_with(specification.archive), "Download");
+                Ok(())
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert!(model_installed(&model, &specification));
+        assert_eq!(
+            fs::read_to_string(model.join(SESSION_FILE)).unwrap(),
+            SESSION
+        );
+        let previous = model.with_file_name(format!("{}.previous", specification.name));
+        assert!(!previous.join(rebuild::MODEL).exists());
     }
 
     #[test]
@@ -1084,6 +1482,7 @@ mod tests {
             assert!(range_correct);
             write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 6-10/11\r\nConnection: close\r\n\r\nworld").unwrap();
         });
+        let reports = std::cell::RefCell::new(Vec::new());
         download(
             &Client::builder()
                 .no_proxy()
@@ -1093,10 +1492,14 @@ mod tests {
             &url,
             &path,
             "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
-            &|_| {},
+            &|report| reports.borrow_mut().push(report.to_owned()),
         )
         .unwrap();
         source.join().unwrap();
+        assert_eq!(
+            reports.into_inner(),
+            ["Downloading…", "Downloading… 54%", "Download checked"]
+        );
         assert_eq!(fs::read(path).unwrap(), b"hello world");
         assert!(!root.path().join("asset.part").exists());
     }

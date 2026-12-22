@@ -120,7 +120,12 @@ The [CTC preroll result](public/ctc/preroll.json) uses the same
 manifest and worker. It scored 8.06% Whisper WER at 256 ms p95 and 474 MB peak
 worker RSS after normalizing digital leading silence.
 
-The rebuilt Unified encoder (see [third-party.md](../third-party.md)) scored 1,740
+The 4-bit Unified encoder that setup now builds (see [third-party.md](../third-party.md))
+made 58 Whisper errors on 40 public clips, against 59 for the signed INT8 encoder below.
+Peak worker RSS on a 15 s clip fell from 1,077 to 551 MiB. Its median decode on five clips
+was 1.4 to 1.7 times slower on a busy Core Ultra 9 185H with four threads.
+
+The earlier signed INT8 rebuild scored 1,740
 Whisper errors on the same 1,400 clips with gain on, against 1,782 for the
 [published encoder](public/gain.json): 6.11% and 6.26% micro WER. In an interleaved
 run of 14 clips with four threads on a Core Ultra 9 185H, the minimum of three decodes
