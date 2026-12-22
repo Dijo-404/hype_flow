@@ -104,7 +104,7 @@ impl Options {
             || !(1..=16).contains(&max_active_paths)
             || !(0.1..=0.9).contains(&vad_threshold)
             || !(0.1..=2.0).contains(&vad_min_silence)
-            || !(5..=60).contains(&max_piece_seconds)
+            || !(5..=30).contains(&max_piece_seconds)
         {
             return None;
         }
@@ -645,37 +645,19 @@ fn remap_timestamps(result: &mut serde_json::Value, offset: usize, map: &[Speech
         return;
     }
     let offset = offset as f64 / SAMPLE_RATE as f64;
-    let mut reliable = Vec::new();
     if let Some(durations) = result
         .get_mut("durations")
         .and_then(serde_json::Value::as_array_mut)
     {
         for (index, duration) in durations.iter_mut().enumerate() {
             if let (Some(start), Some(length)) = (original.get(index), duration.as_f64()) {
-                let start_sample = ((start + offset) * SAMPLE_RATE as f64).round() as usize;
-                let end_sample = ((start + length + offset) * SAMPLE_RATE as f64).round() as usize;
-                reliable.push(
-                    length.is_finite()
-                        && length >= 0.0
-                        && map.iter().any(|range| {
-                            start_sample >= range.processed_start
-                                && start_sample < range.processed_end
-                                && end_sample >= start_sample
-                                && end_sample <= range.processed_end
-                        }),
-                );
                 *duration = serde_json::json!(
                     (source_end_seconds(start + length + offset, map)
                         - source_seconds(start + offset, map))
                     .max(0.0)
                 );
-            } else {
-                reliable.push(false);
             }
         }
-    }
-    if !reliable.is_empty() {
-        result["durations_reliable"] = serde_json::json!(reliable);
     }
     result["timestamps"] = serde_json::json!(
         original
@@ -900,10 +882,6 @@ mod tests {
         let mut boundary = serde_json::json!({"timestamps":[0.5],"durations":[0.5]});
         remap_timestamps(&mut boundary, 0, &ranges);
         assert_eq!(boundary["durations"], serde_json::json!([0.5]));
-        assert_eq!(boundary["durations_reliable"], serde_json::json!([true]));
-        let mut crossing = serde_json::json!({"timestamps":[0.5],"durations":[0.7]});
-        remap_timestamps(&mut crossing, 0, &ranges);
-        assert_eq!(crossing["durations_reliable"], serde_json::json!([false]));
         assert_eq!(source_end_seconds(1.1, &ranges), 3.0);
     }
 

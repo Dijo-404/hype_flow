@@ -144,20 +144,13 @@ fn finish_recognition(
     if transcript.text.is_empty() {
         return Ok((String::new(), String::new(), None));
     }
-    if values.hallucination_filtering && transcript.anomaly_score >= values.anomaly_threshold {
-        return Ok((
-            transcript.text,
-            String::new(),
-            Some("Nothing pasted · the result looked wrong".into()),
-        ));
-    }
     let cleaned = cleanup::process_with_confidence(
         &transcript.text,
         values,
         &transcript.words,
         &learned.rules(values)?,
     )?;
-    let cleaned = engine.fix_grammar(cleaned, &cancelled);
+    let cleaned = engine.fix_grammar(cleaned, values, &cancelled);
     let (text, note) = hook::run_hook(&cleaned, cancelled);
     Ok((transcript.text, text, note))
 }
@@ -519,7 +512,7 @@ impl AppState {
             let cancelled = || generation != live.load(Ordering::Acquire);
             let mut recording_too_short = false;
             let result = (|| {
-                let (pcm, mut committed, recorded) = recorder.stop_eager(|| {
+                let (pcm, committed, recorded) = recorder.stop_eager(|| {
                     if generation != live.load(Ordering::Acquire) {
                         return;
                     }
@@ -535,9 +528,9 @@ impl AppState {
                     "Speech inference cancelled"
                 );
                 engine.ensure_scoped(recording_epoch, &cancelled)?;
-                let tail = engine.transcribe_detailed_scoped(&pcm, recording_epoch, &cancelled)?;
-                let tail_offset = committed.audio_seconds;
-                committed.append(tail, tail_offset);
+                let (committed, _) = committed.finish(&pcm, |tail| {
+                    engine.transcribe_detailed_scoped(tail, recording_epoch, &cancelled)
+                })?;
                 let silent = committed.text.is_empty() && !pcm.iter().any(|byte| *byte != 0);
                 let (raw, text, note) =
                     finish_recognition(committed, &values, &learned, &engine, cancelled)?;
@@ -851,8 +844,7 @@ impl AppState {
                                     write_private(&self.runtime.join("last-transcript.txt"), &text)
                                 })
                         {
-                            self.fail("Could not save the text · try again", &error);
-                            return;
+                            eprintln!("Could not save the text for copying again: {error:#}");
                         }
                         if text.is_empty() {
                             self.publish(
@@ -963,6 +955,7 @@ impl AppState {
                             home.saved(self.values.clone());
                         }
                         if self.values.model == model {
+                            self.workers.push(self.engine.stop_in_background());
                             self.warm();
                         }
                     }
@@ -1289,23 +1282,14 @@ mod finish_tests {
     }
 
     #[test]
-    fn anomaly_filter_preserves_original_and_cancellation_wins() {
-        let values = Config {
-            hallucination_filtering: true,
-            ..Config::default()
-        };
+    fn cancellation_wins_over_a_finished_recognition() {
+        let values = Config::default();
         let transcript = crate::backend::Transcription {
             text: "original words".into(),
-            anomaly_score: 4.0,
             ..Default::default()
         };
         let learned = Learned::load("/nonexistent/learned.json".into());
         let engine = Engine::new(values.clone(), PathBuf::new());
-        let (raw, cleaned, notice) =
-            finish_recognition(transcript.clone(), &values, &learned, &engine, || false).unwrap();
-        assert_eq!(raw, "original words");
-        assert!(cleaned.is_empty());
-        assert!(notice.unwrap().contains("the result looked wrong"));
         assert!(finish_recognition(transcript, &values, &learned, &engine, || true).is_err());
     }
 
@@ -1316,8 +1300,6 @@ mod finish_tests {
             ..Config::default()
         };
         let app_only = Config {
-            hallucination_filtering: !old.hallucination_filtering,
-            anomaly_threshold: old.anomaly_threshold + 1.0,
             prompt: "Hype Flow".into(),
             boost_score: old.boost_score + 1.0,
             ..old.clone()

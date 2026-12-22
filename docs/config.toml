@@ -55,7 +55,7 @@ blank_penalty = 0.0  # range 0–2
 max_active_paths = 4  # range 1–16
 vad_threshold = 0.3  # range 0.1–0.9
 vad_min_silence = 0.45  # seconds, range 0.1–2
-max_piece_seconds = 15  # range 5–60; bounded quiet-window cuts also apply without VAD
+max_piece_seconds = 15  # range 5–30; bounded quiet-window cuts also apply without VAD
 cut_silence = true
 noise_suppression = false  # Raised word errors on noisy speech in every test so far
 
@@ -86,12 +86,10 @@ format_numbers = false
 fix_grammar = false  # agreement, verb forms and a/an; downloads a 109 MB model when on; skipped if over 150 ms
 capitalize_after_filler = false
 
-# Confidence and anomaly gates are experimental until calibrated on your speech.
+# The confidence gate is experimental until calibrated on your speech.
 # Missing confidence prevents fuzzy correction when confidence_filtering is on.
 confidence_filtering = false
 confidence_threshold = -1.0
-hallucination_filtering = false
-anomaly_threshold = 3.0
 # Only one retry, and only when an energy gate detects sustained audible input.
 soft_speech_retry = false
 

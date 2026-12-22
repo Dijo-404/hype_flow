@@ -286,6 +286,12 @@ fn english_words() -> Result<String> {
     Ok(words)
 }
 
+pub(crate) fn known_words() -> String {
+    english_words()
+        .map(|english| format!("{english}{KNOWN_NAMES}").to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 fn lesson(raw: &str, fix: &Fix) -> Result<Lesson> {
     let wanted = &fix.wanted;
     let target = key(wanted);

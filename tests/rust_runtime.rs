@@ -1,4 +1,4 @@
-use hype_flow::audio::Recorder;
+use hype_flow::audio::{Recorder, transcribe_eager};
 use hype_flow::backend::{Engine, MAX_SECONDS, RATE, read_wav, wav_bytes};
 use hype_flow::config::Config;
 use hype_flow::learned::Learned;
@@ -404,8 +404,8 @@ while head := sys.stdin.buffer.read(4):
     );
     let (temp, mut config) = fake_config(&script);
     config.fix_grammar = true;
-    let engine = Engine::new(config, temp.path().to_owned());
-    let fix = |text: &str| engine.fix_grammar(text.into(), &|| false);
+    let engine = Engine::new(config.clone(), temp.path().to_owned());
+    let fix = |text: &str| engine.fix_grammar(text.into(), &config, &|| false);
     engine.ensure().unwrap();
     assert_eq!(fix("He go to school."), "He go to school.");
     engine.stop();
@@ -425,6 +425,14 @@ while head := sys.stdin.buffer.read(4):
     engine.ensure().unwrap();
     assert_eq!(fix("He go to school."), "He goes to school.");
     assert_eq!(fix("He go"), "He go");
+    let current = Config {
+        prompt: "He go".into(),
+        ..config.clone()
+    };
+    assert_eq!(
+        engine.fix_grammar("He go to school.".into(), &current, &|| false),
+        "He go to school."
+    );
 
     let started = Instant::now();
     assert_eq!(fix("He go to a slow school."), "He go to a slow school.");
@@ -786,6 +794,37 @@ elif mode == 'held':
 }
 
 #[test]
+fn evaluation_replays_the_live_piece_path() {
+    let script = format!(
+        "{WORKER_SETUP}\n{}",
+        r#"
+send({'ready': True})
+while (payload := read_pcm()) is not None:
+    event(str(len(payload)))
+    send({'text': 'piece'})
+"#
+    );
+    let (temp, engine) = fake_engine(&script);
+    let events = events(&temp);
+    engine.ensure().unwrap();
+    let loud = [0, 64].repeat(6 * RATE);
+    let (transcript, skipped) =
+        transcribe_eager(&engine, &[loud.clone(), loud].concat(), 5).unwrap();
+    assert_eq!(
+        (transcript.text.as_str(), skipped),
+        ("piece piece piece", false)
+    );
+    let sizes: Vec<_> = (0..3).map(|_| event(&events)).collect();
+    assert_eq!(sizes, ["160000", "160000", "64000"]);
+
+    let paused = [[0, 64].repeat(6 * RATE), vec![0; 2 * RATE]].concat();
+    let (transcript, skipped) = transcribe_eager(&engine, &paused, 15).unwrap();
+    assert_eq!((transcript.text.as_str(), skipped), ("piece", true));
+    assert_eq!(event(&events), (63 * RATE / 5).to_string());
+    assert_eq!(transcript.audio_seconds, 6.3);
+}
+
+#[test]
 fn eager_capture_decodes_before_stop_and_preserves_all_pcm() {
     if std::env::var_os("HYPE_EAGER_FIXTURE").is_none() {
         let temp = TempDir::new().unwrap();
@@ -856,7 +895,7 @@ while (payload := read_pcm()) is not None:
         (5 * RATE * 2) as u64
     );
     let (tail, committed, recorded) = recorder.stop_eager(|| {}).unwrap();
-    assert_eq!(committed.text, "piece");
+    assert_eq!(committed.transcript.text, "piece");
     assert_eq!(recorded, 7 * RATE * 2);
     let mut combined = fs::read(temp.path().join("received")).unwrap();
     combined.extend(tail);

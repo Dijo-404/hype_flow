@@ -132,7 +132,8 @@ While Hype Flow is running, `gapplication action dev.hype.Flow copy-last` copies
 Hype Flow runs as one systemd user service named `HypeFlow`. The app, microphone capture, recognizer, and clipboard helpers all run inside it. Opening the app or pressing a shortcut starts the service when needed. Without systemd, the app runs on its own.
 
 ```bash
-systemctl --user status HypeFlow    # Show every running part and total memory.
+systemctl --user status HypeFlow    # Show every running part. Its memory figure counts file cache and old peaks.
+cg=$(systemctl --user show -P ControlGroup HypeFlow); [ -n "$cg" ] && grep '^anon ' "/sys/fs/cgroup$cg/memory.stat"   # Memory in use now, in bytes. Prints nothing while the service is stopped.
 systemctl --user restart HypeFlow   # Apply settings edited by hand.
 journalctl --user -u HypeFlow       # Read the logs.
 ```

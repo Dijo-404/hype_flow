@@ -43,6 +43,8 @@ static NOISE_TAGS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PUNCTUATION_SPACES: LazyLock<FancyRegex> =
     LazyLock::new(|| FancyRegex::new(r" +([,;:!?]|\.(?![\p{L}\p{N}]))").unwrap());
+static EMPTY_SENTENCE: LazyLock<FancyRegex> =
+    LazyLock::new(|| FancyRegex::new(r"(?<!\.)([.!?]) ?\.(?![.\p{L}\p{N}])").unwrap());
 
 pub(crate) fn corrections(value: &str) -> Result<Vec<(String, String)>> {
     ensure!(
@@ -303,7 +305,12 @@ fn closest<'a>(
     if !exact.is_empty() {
         return (exact.len() == 1).then(|| (*exact.iter().next().unwrap(), 0.0));
     }
-    if candidate.len() <= 5 || COMMON_WORDS.contains(candidate) {
+    if candidate.len() <= 5
+        || COMMON_WORDS.contains(candidate)
+        || candidate
+            .strip_suffix('s')
+            .is_some_and(|stem| keys.iter().any(|key| key.key == stem))
+    {
         return None;
     }
     let sound = candidate
@@ -366,6 +373,7 @@ fn near_misses(
         .collect();
     let word_keys: Vec<_> = words.iter().map(|word| key(word)).collect();
     let word_edges: Vec<_> = words.iter().map(|word| edges(word)).collect();
+    let known = std::cell::OnceCell::new();
     let mut result = String::with_capacity(text.len());
     let mut index = 0;
     while index < words.len() {
@@ -379,10 +387,11 @@ fn near_misses(
             {
                 continue;
             }
-            if words[index..end]
-                .iter()
-                .any(|word| word.contains(['@', '/', '\\']))
-            {
+            if (index..end).any(|at| {
+                words[at].contains(['@', '/', '\\'])
+                    || word_keys[at].is_empty()
+                        && (at == index || at == end - 1 || words[at] != "&")
+            }) {
                 continue;
             }
             if allowed.is_some_and(|allowed| {
@@ -404,6 +413,10 @@ fn near_misses(
             }
             if let Some((word, score)) = closest(&candidate, keys, tolerance)
                 && score < best_score
+                && (score == 0.0
+                    || !known
+                        .get_or_init(crate::learned::known_words)
+                        .contains(&format!("\n{candidate}\n")))
             {
                 best = Some((end, word));
                 best_score = score;
@@ -440,11 +453,23 @@ fn remove_repetitions(text: &str) -> Result<String> {
         let captures = captures?;
         let repetition = captures.get(0).unwrap();
         let first_word = captures.get(1).unwrap();
-        if crate::restarts::legitimate_double(first_word.as_str()) {
+        let original = &text[offsets[first_word.start()]..offsets[first_word.end()]];
+        let before = text[..offsets[first_word.start()]].trim_end();
+        let name = original.starts_with(char::is_uppercase)
+            && text[offsets[first_word.end()]..]
+                .trim_start_matches(whitespace)
+                .starts_with(char::is_uppercase)
+            && original
+                .chars()
+                .nth(1)
+                .is_some_and(|second| !"'’".contains(second))
+            && !before.is_empty()
+            && !before.ends_with(['.', '!', '?']);
+        if name || crate::restarts::legitimate_double(first_word.as_str()) {
             continue;
         }
         output.push_str(&text[end..offsets[repetition.start()]]);
-        output.push_str(&text[offsets[first_word.start()]..offsets[first_word.end()]]);
+        output.push_str(original);
         end = offsets[repetition.end()];
     }
     output.push_str(&text[end..]);
@@ -457,32 +482,12 @@ fn vocabulary_echo(text: &str, vocabulary: &[(String, String)]) -> bool {
         .map(key)
         .filter(|word| !word.is_empty())
         .collect();
-    if words.is_empty() {
-        return false;
-    }
-    if vocabulary.iter().any(|(_, term)| {
+    vocabulary.iter().any(|(_, term)| {
         let term = key(term);
         !crate::restarts::legitimate_double(&term)
             && words.iter().filter(|word| **word == term).count() >= 3
             && words.iter().filter(|word| **word == term).count() * 4 >= words.len() * 3
-    }) {
-        return true;
-    }
-    let mut cursor = 0;
-    let mut matched = 0;
-    let mut covered = 0;
-    for (_, term) in vocabulary {
-        let term_words: Vec<_> = term.split_whitespace().map(key).collect();
-        if let Some(index) = words[cursor..]
-            .windows(term_words.len())
-            .position(|window| window == term_words)
-        {
-            cursor += index + term_words.len();
-            covered += term_words.len();
-            matched += 1;
-        }
-    }
-    matched >= 3 && covered * 4 >= words.len() * 3
+    })
 }
 
 struct Compiled {
@@ -704,9 +709,12 @@ pub fn process_with_confidence(
             &segment[start + body.len()..]
         );
         let text = HORIZONTAL_SPACES.replace_all(&text, " ");
-        Ok(PUNCTUATION_SPACES
-            .try_replacen(&text, 0, "$1")?
-            .into_owned())
+        let text = PUNCTUATION_SPACES.try_replacen(&text, 0, "$1")?;
+        Ok(if removed {
+            EMPTY_SENTENCE.try_replacen(&text, 0, "$1")?.into_owned()
+        } else {
+            text.into_owned()
+        })
     };
 
     let mut result = String::with_capacity(text.len());
@@ -719,7 +727,10 @@ pub fn process_with_confidence(
     }
     result.push_str(&plain(&text[end..])?);
     let result = result.trim_matches(whitespace);
-    let result = match result.strip_prefix([',', ';', ':']) {
+    let result = match result
+        .strip_prefix([',', ';', ':'])
+        .or_else(|| result.strip_prefix(". ").filter(|_| removed))
+    {
         Some(rest) => rest.trim_start_matches(whitespace),
         None => result,
     };
@@ -855,7 +866,6 @@ mod product_tests {
             start_seconds: 0.0,
             end_seconds: 0.5,
             min_log_probability: -0.1,
-            duration_is_reliable: false,
         };
         assert_eq!(
             process_with_confidence("Shunade", &values, &[word.clone()], &[]).unwrap(),

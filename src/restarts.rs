@@ -19,7 +19,18 @@ const FUNCTION_WORDS: &[&str] = &[
     "such", "here", "does", "did", "not", "and", "but", "for", "the", "you", "our", "its",
 ];
 
-const LEGITIMATE_DOUBLES: &[&str] = &["had", "that", "very", "no", "yes", "ha", "so", "bye"];
+const JOINING_WORDS: &[&str] = &[
+    "about", "after", "all", "an", "any", "as", "at", "because", "before", "by", "he", "if", "in",
+    "it", "of", "on", "or", "she", "so", "to", "we",
+];
+
+pub(crate) fn function_word(word: &str) -> bool {
+    FUNCTION_WORDS.contains(&word) || JOINING_WORDS.contains(&word)
+}
+
+const LEGITIMATE_DOUBLES: &[&str] = &[
+    "had", "that", "very", "no", "yes", "ha", "so", "bye", "knock", "win",
+];
 
 pub(crate) fn legitimate_double(word: &str) -> bool {
     LEGITIMATE_DOUBLES.contains(&word)

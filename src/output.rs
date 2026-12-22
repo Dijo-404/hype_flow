@@ -5,8 +5,10 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
+    env,
     fs::{self, File},
-    os::fd::AsRawFd,
+    io::{BufRead, BufReader, Write},
+    os::{fd::AsRawFd, unix::net::UnixStream},
     process::Command,
     sync::Mutex,
     thread,
@@ -74,17 +76,29 @@ fn selection_state(primary: bool) -> &'static Mutex<Selection> {
     if primary { &PRIMARY } else { &SELECTION }
 }
 
+fn socket_focused_window() -> Option<Value> {
+    let mut stream = UnixStream::connect(env::var_os("NIRI_SOCKET")?).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    stream.write_all(b"\"FocusedWindow\"\n").ok()?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).ok()?;
+    let mut reply: Value = serde_json::from_str(&reply).ok()?;
+    Some(reply.get_mut("Ok")?.get_mut("FocusedWindow")?.take())
+}
+
 pub fn focused_window() -> Option<Value> {
-    let output = run_command(
-        Command::new("niri").args(["msg", "--json", "focused-window"]),
-        None,
-        Duration::from_secs(2),
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let window: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let window = socket_focused_window().or_else(|| {
+        let output = run_command(
+            Command::new("niri").args(["msg", "--json", "focused-window"]),
+            None,
+            Duration::from_secs(2),
+        )
+        .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        serde_json::from_slice(&output.stdout).ok()
+    })?;
     window_id(&window)?;
     Some(window)
 }
@@ -430,7 +444,7 @@ fn wait_for_modifiers(
     wait_release(
         || keyboards.as_deref().and_then(modifiers_down),
         cancelled,
-        Duration::from_millis(50),
+        Duration::from_millis(50).saturating_sub(stopped.elapsed()),
         Duration::from_millis(1500),
         Duration::from_millis(180).saturating_sub(stopped.elapsed()),
     )

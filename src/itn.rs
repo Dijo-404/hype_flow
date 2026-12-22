@@ -84,6 +84,18 @@ const PRONOUN_BEFORE_ONE: &[&str] = &[
     "no", "any", "every", "some", "each", "this", "that", "which", "the", "another", "only",
 ];
 
+const NOUNS_AFTER_NUMBER: &[&str] = &[
+    "twenties",
+    "thirties",
+    "forties",
+    "fifties",
+    "sixties",
+    "seventies",
+    "eighties",
+    "nineties",
+    "niners",
+];
+
 const ORDINALS: &[(&str, &str)] = &[
     ("first", "1st"),
     ("third", "3rd"),
@@ -373,6 +385,9 @@ fn digits(sentence: &str) -> String {
                 strong: value >= 10 || meridiem,
             };
             from = end;
+            if open(end - 1) && NOUNS_AFTER_NUMBER.contains(&at(end)) {
+                continue;
+            }
             if SCALES.contains(&at(count.start)) {
                 let (one, two) = (before(count.start, 1), before(count.start, 2));
                 if one != "a" || matches!(two, "half" | "quarter" | "many") {
@@ -419,7 +434,9 @@ fn digits(sentence: &str) -> String {
         }
         let group = &counts[first..=last];
         let end = counts[last].end;
-        let prose = group.len() == 1 && group[0].text == "1" && PROSE_AFTER_ONE.contains(&at(end));
+        let prose = group.len() == 1
+            && matches!(group[0].text.as_str(), "0" | "1")
+            && PROSE_AFTER_ONE.contains(&at(end));
         if group.iter().any(|c| c.strong) || unit(end) && !prose {
             for count in group.iter().filter(|c| !is_digits(c.start)) {
                 for (gap, word) in &words[done..count.start] {

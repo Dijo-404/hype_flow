@@ -207,7 +207,7 @@
       "prompt": "OpenAI, Postgres, Sinead",
       "vocabulary_boosting": true
     },
-    "output": ""
+    "output": "OpenAI Postgres Sinead"
   },
   {
     "input": "OpenAI Postgres Sinead",
@@ -374,5 +374,75 @@
     "input": "say hı now",
     "settings": { "corrections": "hi => hello" },
     "output": "say hı now"
+  },
+  {
+    "input": "ask Claude question mark",
+    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true, "spoken_commands": true },
+    "output": "Ask Claude?"
+  },
+  {
+    "input": "call AT & T today",
+    "settings": { "prompt": "AT&T", "fuzzy_vocabulary": true },
+    "output": "call AT&T today"
+  },
+  {
+    "input": "He came to a full stop and pressed the colon key comma then Plan A comma done",
+    "settings": { "spoken_commands": true },
+    "output": "He came to a full stop and pressed the colon key, then Plan A, done"
+  },
+  {
+    "input": "what am I missing question mark a missing comma",
+    "settings": { "spoken_commands": true },
+    "output": "What am I missing? A missing comma"
+  },
+  {
+    "input": "the plan is simple colon key points are below",
+    "settings": { "spoken_commands": true },
+    "output": "The plan is simple: key points are below"
+  },
+  {
+    "input": "bring apples comma oranges etc full stop then we go home",
+    "settings": { "spoken_commands": true },
+    "output": "Bring apples, oranges etc. Then we go home"
+  },
+  {
+    "input": "Claude & Vercel are good",
+    "settings": { "prompt": "Claude, Vercel", "fuzzy_vocabulary": true },
+    "output": "Claude & Vercel are good"
+  },
+  {
+    "input": "Claude's answer beat Vercel's docs.",
+    "settings": { "prompt": "Claude, Vercel", "fuzzy_vocabulary": true },
+    "output": "Claude's answer beat Vercel's docs."
+  },
+  {
+    "input": "The cars collide near Cloude",
+    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
+    "output": "The cars collide near Claude"
+  },
+  {
+    "input": "at five thirty pm we left the house",
+    "settings": { "spoken_commands": true, "format_numbers": true },
+    "output": "At 5:30 p.m. we left the house"
+  },
+  {
+    "input": "We saw Duran Duran play, knock knock, and and I I left. He said Okay okay fine",
+    "settings": { "remove_repetitions": true },
+    "output": "We saw Duran Duran play, knock knock, and I left. He said Okay fine"
+  },
+  {
+    "input": "the nineteen nineties, the forty niners and a zero day exploit took zero days",
+    "settings": { "format_numbers": true },
+    "output": "the nineteen nineties, the forty niners and a zero day exploit took 0 days"
+  },
+  {
+    "input": "I think so. Um. Let me check.",
+    "settings": {},
+    "output": "I think so. Let me check."
+  },
+  {
+    "input": "Um. Let me check.",
+    "settings": {},
+    "output": "Let me check."
   }
 ]

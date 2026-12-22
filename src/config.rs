@@ -14,6 +14,7 @@ use crate::{cleanup, setup, vocabulary};
 
 pub const UNLOAD_AFTER_EACH: u32 = u32::MAX;
 pub const UNLOAD_CHOICES: [u32; 9] = [0, 1, 2, 5, 10, 15, 30, 60, UNLOAD_AFTER_EACH];
+const RETIRED: [&str; 3] = ["gpu", "hallucination_filtering", "anomaly_threshold"];
 
 pub fn data_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", ".local/share")
@@ -104,8 +105,6 @@ pub struct Config {
     pub capitalize_after_filler: bool,
     pub confidence_filtering: bool,
     pub confidence_threshold: f64,
-    pub hallucination_filtering: bool,
-    pub anomaly_threshold: f64,
     pub soft_speech_retry: bool,
     pub dictation_shortcut: String,
     pub dictation_mode: String,
@@ -170,8 +169,6 @@ impl Default for Config {
             capitalize_after_filler: false,
             confidence_filtering: false,
             confidence_threshold: -1.0,
-            hallucination_filtering: false,
-            anomaly_threshold: 3.0,
             soft_speech_retry: false,
             dictation_shortcut: "Alt+Space".into(),
             dictation_mode: "toggle".into(),
@@ -182,7 +179,7 @@ impl Default for Config {
 
 impl Config {
     pub fn from_table(mut supplied: toml::Table) -> Result<Self> {
-        supplied.remove("gpu");
+        supplied.retain(|key, _| !RETIRED.contains(&key));
         let variant = match supplied.get("model").and_then(toml::Value::as_str) {
             Some(model) => setup::variant_for_path(Path::new(model)),
             None => supplied
@@ -223,7 +220,7 @@ impl Config {
         let mut values = match read_existing(&path)? {
             Some(text) => {
                 let mut supplied: toml::Table = toml::from_str(&text)?;
-                supplied.remove("gpu");
+                supplied.retain(|key, _| !RETIRED.contains(&key));
                 let defaults = toml::Table::try_from(Self::default())?;
                 let mut unknown: Vec<_> = supplied
                     .keys()
@@ -312,8 +309,8 @@ impl Config {
             "vad_min_silence must be between 0.1 and 2 seconds"
         );
         ensure!(
-            (5..=60).contains(&self.max_piece_seconds),
-            "max_piece_seconds must be between 5 and 60"
+            (5..=30).contains(&self.max_piece_seconds),
+            "max_piece_seconds must be between 5 and 30"
         );
         ensure!(
             matches!(self.feature_dim, 80 | 128),
@@ -338,10 +335,6 @@ impl Config {
             self.confidence_threshold.is_finite()
                 && (-20.0..=0.0).contains(&self.confidence_threshold),
             "confidence_threshold must be between -20 and 0"
-        );
-        ensure!(
-            self.anomaly_threshold.is_finite() && (1.0..=20.0).contains(&self.anomaly_threshold),
-            "anomaly_threshold must be between 1 and 20"
         );
         vocabulary::hotwords(&self.prompt)?;
         vocabulary::terms(&self.blocked_words)?;

@@ -855,12 +855,6 @@ impl Home {
                 &recognition,
             ),
             (
-                "hallucination_filtering",
-                "Skip text that looks wrong",
-                "Experimental. Nothing is pasted, but you can still copy the original.",
-                &recognition,
-            ),
-            (
                 "noise_suppression",
                 "Reduce background noise",
                 "Not recommended. It made noisy speech less accurate in tests.",

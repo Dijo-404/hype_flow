@@ -400,7 +400,9 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
                 log = (root / "app.log").open("ab")
                 app = subprocess.Popen(
                     [executable, "--background"],
-                    env=env,
+                    env=env | {"NIRI_SOCKET": ""}
+                    if scenario == "pending openers"
+                    else env,
                     stdout=log,
                     stderr=log,
                     start_new_session=True,

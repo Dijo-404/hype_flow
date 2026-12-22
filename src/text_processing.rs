@@ -5,6 +5,10 @@ static COMMANDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?P<command>question mark|exclamation (?:mark|point)|full stop|semicolon|comma|colon)\b(?:[ \t]*[,.!?;:])*").unwrap()
 });
 
+const LITERAL_BEFORE: &[&str] = &["a", "an", "the", "every", "trailing"];
+const LITERAL_ADJECTIVES: &[&str] = &["missing", "extra"];
+const LITERAL_AFTER: &[&str] = &["separated", "delimited", "symbol"];
+
 pub fn whole_command(text: &str) -> Option<&'static str> {
     match text
         .trim()
@@ -27,6 +31,22 @@ pub fn whole_command(text: &str) -> Option<&'static str> {
 pub fn spoken_punctuation(text: &str) -> String {
     COMMANDS
         .replace_all(text, |captures: &Captures<'_>| {
+            let whole = captures.get(0).unwrap();
+            let mut before = text[..whole.start()].split_whitespace().rev();
+            let previous = before.next().unwrap_or_default();
+            let determiner =
+                |word: &str| LITERAL_BEFORE.contains(&word.to_ascii_lowercase().as_str());
+            let next = text[whole.end()..]
+                .split(|character: char| !character.is_alphanumeric())
+                .find(|word| !word.is_empty());
+            if previous != "A" && determiner(previous)
+                || LITERAL_ADJECTIVES.contains(&previous.to_ascii_lowercase().as_str())
+                    && before.next().is_some_and(determiner)
+                || next
+                    .is_some_and(|word| LITERAL_AFTER.contains(&word.to_ascii_lowercase().as_str()))
+            {
+                return whole.as_str().to_owned();
+            }
             let command = captures["command"].to_ascii_lowercase();
             match command.as_str() {
                 "question mark" => "?",
@@ -37,6 +57,7 @@ pub fn spoken_punctuation(text: &str) -> String {
                 "semicolon" => ";",
                 _ => unreachable!(),
             }
+            .to_owned()
         })
         .into_owned()
 }
@@ -44,6 +65,8 @@ pub fn spoken_punctuation(text: &str) -> String {
 pub fn capitalize_sentences(text: &str, protected: &[(usize, usize)]) -> String {
     static STARTS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?:^|[.!?\n]\s+)(?P<word>\p{L}[\p{L}\p{N}_-]*)").unwrap());
+    static ABBREVIATION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:\p{L}\.\p{L}|vs|approx|fig)$").unwrap());
     STARTS
         .replace_all(text, |captures: &Captures<'_>| {
             let word = captures.name("word").unwrap();
@@ -51,6 +74,8 @@ pub fn capitalize_sentences(text: &str, protected: &[(usize, usize)]) -> String 
                 .iter()
                 .any(|&(start, end)| start <= word.start() && word.start() < end)
                 || word.as_str().chars().any(char::is_uppercase)
+                || captures[0].starts_with('.')
+                    && ABBREVIATION.is_match(&text[..captures.get(0).unwrap().start()])
             {
                 return captures[0].to_owned();
             }

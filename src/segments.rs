@@ -83,13 +83,17 @@ pub fn split_at_pauses_with_limit(pcm: &[u8], maximum_seconds: usize) -> Vec<&[u
     slices
 }
 
-fn power(pcm: &[u8]) -> f64 {
+pub(crate) fn power(pcm: &[u8]) -> f64 {
     let samples = pcm.as_chunks::<2>().0;
     let sum: f64 = samples
         .iter()
         .map(|sample| (f64::from(i16::from_le_bytes(*sample)) / 32768.0).powi(2))
         .sum();
     sum / samples.len().max(1) as f64
+}
+
+pub(crate) fn quiet_tail(tail: &[u8], level: f64) -> bool {
+    tail.chunks(SECOND / 10).map(power).fold(0.0, f64::max) <= 0.01 * level
 }
 
 pub(crate) fn eager_cut(pcm: &[u8], maximum_seconds: usize, ctc: bool) -> Option<usize> {

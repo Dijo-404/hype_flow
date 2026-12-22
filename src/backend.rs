@@ -122,7 +122,6 @@ pub struct WordConfidence {
     pub start_seconds: f64,
     pub end_seconds: f64,
     pub min_log_probability: f64,
-    pub duration_is_reliable: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -130,12 +129,28 @@ pub struct Transcription {
     pub text: String,
     pub audio_seconds: f64,
     pub words: Vec<WordConfidence>,
-    pub anomaly_score: f64,
 }
 
 impl Transcription {
     pub fn append(&mut self, mut other: Self, offset_seconds: f64) {
         if !self.text.is_empty() && !other.text.is_empty() {
+            let first = other
+                .text
+                .split(|c: char| !c.is_alphabetic())
+                .next()
+                .unwrap();
+            let lower = first.to_lowercase();
+            if self.text.ends_with('.')
+                && !self.text.ends_with("..")
+                && other.text.starts_with(char::is_lowercase)
+            {
+                self.text.pop();
+            } else if !self.text.ends_with(['.', '!', '?'])
+                && first.chars().skip(1).all(char::is_lowercase)
+                && crate::restarts::function_word(&lower)
+            {
+                other.text.replace_range(..first.len(), &lower);
+            }
             self.text.push(' ');
         }
         self.text.push_str(&other.text);
@@ -145,29 +160,7 @@ impl Transcription {
             word.end_seconds += offset_seconds;
         }
         self.words.extend(other.words);
-        self.anomaly_score = anomaly_score(&self.words);
     }
-}
-
-fn anomaly_score(words: &[WordConfidence]) -> f64 {
-    words
-        .iter()
-        .take(8)
-        .map(|word| {
-            let duration = (word.end_seconds - word.start_seconds).max(0.0);
-            f64::from(word.min_log_probability.exp() < 0.15)
-                + if word.duration_is_reliable && duration < 0.133 {
-                    (0.133 - duration) * 15.0
-                } else {
-                    0.0
-                }
-                + if word.duration_is_reliable && duration > 2.0 {
-                    duration - 2.0
-                } else {
-                    0.0
-                }
-        })
-        .sum()
 }
 
 fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> {
@@ -251,11 +244,6 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
                         && *duration >= 0.0
                         && time + duration <= audio_seconds + 0.1
                 });
-            let duration_is_reliable = native_duration.is_some()
-                && response
-                    .get("durations_reliable")
-                    .and_then(Value::as_array)
-                    .is_none_or(|flags| flags.get(index).and_then(Value::as_bool) == Some(true));
             let end = native_duration
                 .map(|duration| time + duration)
                 .unwrap_or_else(|| {
@@ -277,20 +265,17 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
                     start_seconds: time,
                     end_seconds: end,
                     min_log_probability: log_probability,
-                    duration_is_reliable,
                 });
             } else if let Some(word) = result.words.last_mut() {
                 word.text.push_str(token);
                 word.end_seconds = end;
                 word.min_log_probability = word.min_log_probability.min(log_probability);
-                word.duration_is_reliable &= duration_is_reliable;
             }
         }
         if !valid {
             result.words.clear();
         }
     }
-    result.anomaly_score = anomaly_score(&result.words);
     Ok(result)
 }
 
@@ -739,7 +724,12 @@ impl Engine {
         })
     }
 
-    pub fn fix_grammar(&self, text: String, external_cancelled: &impl Fn() -> bool) -> String {
+    pub fn fix_grammar(
+        &self,
+        text: String,
+        values: &Config,
+        external_cancelled: &impl Fn() -> bool,
+    ) -> String {
         let mut worker = self.worker.lock().unwrap();
         let Some(active) = worker.as_mut().filter(|active| {
             active.grammar
@@ -755,7 +745,7 @@ impl Engine {
             Ok(edits) => {
                 let learned = self.learned.iter().flat_map(|learned| learned.active());
                 let learned = learned.map(|term| term.word).collect();
-                grammar::apply(&text, edits, &self.config, learned).unwrap_or(text)
+                grammar::apply(&text, edits, values, learned).unwrap_or(text)
             }
             Err(_) => {
                 let late = cancelled() || Instant::now() >= deadline;
@@ -910,51 +900,10 @@ mod confidence_tests {
     }
 
     #[test]
-    fn anomaly_requires_low_probability_or_implausible_duration() {
-        let words = vec![
-            WordConfidence {
-                text: "noise".into(),
-                start_seconds: 0.0,
-                end_seconds: 0.02,
-                min_log_probability: -3.0,
-                duration_is_reliable: true,
-            };
-            3
-        ];
-        assert!(anomaly_score(&words) >= 3.0);
-        let words = vec![
-            WordConfidence {
-                text: "speech".into(),
-                start_seconds: 0.0,
-                end_seconds: 0.3,
-                min_log_probability: -0.1,
-                duration_is_reliable: true,
-            };
-            3
-        ];
-        assert_eq!(anomaly_score(&words), 0.0);
-    }
-
-    #[test]
-    fn silence_between_tokens_is_not_an_anomalous_word_duration() {
+    fn missing_native_duration_ends_a_word_at_the_next_token() {
         let response = json!({"text":"hello world", "tokens":[" hello", " world"],
             "timestamps":[0.5, 6.0], "durations":[], "ys_log_probs":[-0.1, -0.1]});
         let decoded = transcription(&response, 6.5).unwrap();
         assert_eq!(decoded.words[0].end_seconds, 6.0);
-        assert!(!decoded.words[0].duration_is_reliable);
-        assert_eq!(decoded.anomaly_score, 0.0);
-
-        let mut native = response.clone();
-        native["durations"] = json!([5.5, 0.5]);
-        assert!(transcription(&native, 6.5).unwrap().anomaly_score >= 3.0);
-        native["durations_reliable"] = json!([false, true]);
-        assert_eq!(transcription(&native, 6.5).unwrap().anomaly_score, 0.0);
-
-        let mut low_probability = response;
-        low_probability["ys_log_probs"] = json!([-3.0, -3.0]);
-        assert_eq!(
-            transcription(&low_probability, 6.5).unwrap().anomaly_score,
-            2.0
-        );
     }
 }

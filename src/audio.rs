@@ -1,5 +1,6 @@
 use crate::backend::{Engine, PCM_LIMIT, RATE, Transcription};
 use crate::process::{CHILD_GRACE, ChildGroup, POLL_INTERVAL, nonblocking, poll, run_command};
+use crate::segments::{power, quiet_tail};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -62,6 +63,57 @@ pub fn sources() -> Vec<(String, String)> {
     }
     found.sort_by_cached_key(|(_, description)| description.case_fold().collect::<String>());
     found
+}
+
+#[derive(Default)]
+pub struct Committed {
+    pub transcript: Transcription,
+    level: f64,
+}
+
+impl Committed {
+    fn push(&mut self, piece: &[u8], decoded: Transcription) {
+        let offset = self.transcript.audio_seconds;
+        self.transcript.append(decoded, offset);
+        self.level = power(piece);
+    }
+
+    pub fn finish(
+        mut self,
+        tail: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<Transcription>,
+    ) -> Result<(Transcription, bool)> {
+        let skipped = !self.transcript.text.is_empty() && quiet_tail(tail, self.level);
+        if !skipped {
+            let offset = self.transcript.audio_seconds;
+            self.transcript.append(decode(tail)?, offset);
+        }
+        Ok((self.transcript, skipped))
+    }
+}
+
+pub fn transcribe_eager(
+    engine: &Engine,
+    pcm: &[u8],
+    maximum_seconds: usize,
+) -> Result<(Transcription, bool)> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let mut session = Session::new(Arc::new(|_, _| {}), Arc::new(|| {}));
+    session.pieces = Some(PieceQueue {
+        sender,
+        maximum_seconds,
+        ctc: engine.normalizes_ctc_preroll(),
+    });
+    let mut committed = Committed::default();
+    for chunk in pcm.chunks(CHUNK) {
+        session.feed(chunk);
+        if let Ok(piece) = receiver.try_recv() {
+            committed.push(&piece, engine.transcribe_detailed(&piece)?);
+        }
+    }
+    committed.finish(session.pcm.make_contiguous(), |tail| {
+        engine.transcribe_detailed(tail)
+    })
 }
 
 struct PieceQueue {
@@ -418,7 +470,7 @@ fn read_capture(
 
 struct EagerInference {
     cancelled: Arc<AtomicBool>,
-    thread: Option<JoinHandle<Result<Transcription>>>,
+    thread: Option<JoinHandle<Result<Committed>>>,
 }
 
 impl Drop for EagerInference {
@@ -520,17 +572,15 @@ impl Recorder {
         let worker = thread::spawn(move || {
             let cancelled = || interrupted.load(Ordering::Acquire);
             engine.ensure_scoped(epoch, &cancelled)?;
-            let mut transcript = Transcription::default();
-            let mut offset = 0.0;
+            let mut committed = Committed::default();
             for piece in receiver {
                 anyhow::ensure!(!cancelled(), "Speech inference cancelled");
                 let decoded = engine.transcribe_detailed_scoped(&piece, epoch, &cancelled)?;
                 anyhow::ensure!(!cancelled(), "Speech inference cancelled");
-                transcript.append(decoded, offset);
-                offset += piece.len() as f64 / (RATE * 2) as f64;
+                committed.push(&piece, decoded);
             }
             anyhow::ensure!(!cancelled(), "Speech inference cancelled");
-            Ok(transcript)
+            Ok(committed)
         });
         recorder.eager = Some(EagerInference {
             cancelled,
@@ -545,10 +595,7 @@ impl Recorder {
         }
     }
 
-    pub fn stop_eager(
-        mut self,
-        after_stop: impl FnOnce(),
-    ) -> Result<(Vec<u8>, Transcription, usize)> {
+    pub fn stop_eager(mut self, after_stop: impl FnOnce()) -> Result<(Vec<u8>, Committed, usize)> {
         let eager = self.eager.take();
         let recorded = self
             .capture
@@ -567,7 +614,7 @@ impl Recorder {
                 .expect("eager thread is present")
                 .join()
                 .map_err(|_| anyhow::anyhow!("Speech inference thread failed"))??,
-            None => Transcription::default(),
+            None => Committed::default(),
         };
         Ok((pcm, text, recorded))
     }
@@ -644,6 +691,44 @@ mod session_tests {
         }
         assert!(session.pieces.is_none());
         assert_eq!(session.pcm.len(), 7 * RATE * 2);
+    }
+
+    #[test]
+    fn quiet_tail_is_skipped_and_a_late_soft_word_is_decoded() {
+        let tone = |amplitude: i16, bytes: usize| -> Vec<u8> {
+            [amplitude, -amplitude]
+                .repeat(bytes / 4)
+                .into_iter()
+                .flat_map(i16::to_le_bytes)
+                .collect()
+        };
+        let heard = |text: &str| Transcription {
+            text: text.into(),
+            ..Default::default()
+        };
+        let committed = || {
+            let mut committed = Committed::default();
+            committed.push(&tone(8000, 6 * RATE * 2), heard("words"));
+            committed
+        };
+        let mut tail = tone(40, RATE * 2);
+        let (transcript, skipped) = committed()
+            .finish(&tail, |_| panic!("quiet tail decoded"))
+            .unwrap();
+        assert!(skipped);
+        assert_eq!(transcript.text, "words");
+        let (transcript, skipped) = Committed::default()
+            .finish(&tail, |_| Ok(heard("Mm.")))
+            .unwrap();
+        assert!(!skipped);
+        assert_eq!(transcript.text, "Mm.");
+
+        tail.extend(tone(1600, RATE / 5));
+        tail.extend(tone(40, RATE));
+        assert!(power(&tail) <= 0.01 * power(&tone(8000, 6 * RATE * 2)));
+        let (transcript, skipped) = committed().finish(&tail, |_| Ok(heard("late"))).unwrap();
+        assert!(!skipped);
+        assert_eq!(transcript.text, "words late");
     }
 
     #[test]

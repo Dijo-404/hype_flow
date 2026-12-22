@@ -41,7 +41,7 @@ def configurations(prompt):
     for key, values in [
         ("threads", [2, 3, 6, 8]),
         ("blank_penalty", [0.5, 1.0, 2.0]),
-        ("max_piece_seconds", [20, 30, 60]),
+        ("max_piece_seconds", [20, 30]),
         ("vad_threshold", [0.2, 0.4, 0.5]),
         ("vad_min_silence", [0.3, 0.6]),
     ]:
@@ -51,7 +51,7 @@ def configurations(prompt):
             ("vad-off", {"cut_silence": False}),
             ("denoise-on", {"noise_suppression": True}),
             ("vad-off-denoise-on", {"cut_silence": False, "noise_suppression": True}),
-            ("gain-on", {"normalize_gain": True}),
+            ("gain-off", {"normalize_gain": False}),
             ("vocabulary-greedy", {"prompt": prompt}),
             ("vocabulary-fuzzy", {"prompt": prompt, "fuzzy_vocabulary": True}),
             (
@@ -62,7 +62,6 @@ def configurations(prompt):
                     "confidence_filtering": True,
                 },
             ),
-            ("anomaly-filter-on", {"hallucination_filtering": True}),
             ("soft-speech-retry", {"soft_speech_retry": True}),
             ("numbers-on", {"format_numbers": True}),
         ]

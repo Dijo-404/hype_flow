@@ -6,7 +6,8 @@ use hype_flow::{
 use serde_json::json;
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
+    io::{BufRead, BufReader, Write},
+    os::unix::{fs::PermissionsExt, net::UnixListener},
     path::Path,
     process::Command,
     thread,
@@ -115,6 +116,7 @@ fn services_use_isolated_environment() {
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("config"))
         .env("NIRI_CONFIG", root.path().join("config/niri/config.kdl"))
+        .env("NIRI_SOCKET", root.path().join("niri.sock"))
         .env(
             "PATH",
             env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap(),
@@ -195,6 +197,19 @@ fn exercise_services(root: &Path) {
     let typing = root.join("typing");
     let write_focus = |id| fs::write(&focus, format!(r#"{{"id":{id}}}"#)).unwrap();
     let firefox = json!({"id": 1, "app_id": "firefox"});
+    let listener = UnixListener::bind(root.join("niri.sock")).unwrap();
+    let compositor = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).unwrap();
+        stream
+            .write_all(b"{\"Ok\":{\"FocusedWindow\":{\"id\":7,\"app_id\":\"firefox\"}}}\n")
+            .unwrap();
+        request
+    });
+    assert_eq!(output::focused_window().unwrap()["id"], 7);
+    assert_eq!(compositor.join().unwrap(), "\"FocusedWindow\"\n");
+    assert!(!root.join("spawned").exists());
     write_focus(2);
     fs::write(&clipboard, "previous").unwrap();
     assert_eq!(

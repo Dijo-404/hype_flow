@@ -72,6 +72,9 @@ OOMPolicy=continue
 TimeoutStopSec=10
 KillMode=process
 UNIT
+if grep -qE 'avx_vnni|avx512_vnni' /proc/cpuinfo; then
+    printf 'MemoryHigh=1G\nMemoryMax=1200M\n' >>"$unit_stage"
+fi
 chmod 644 "$unit_stage"
 mv -f "$unit_stage" "$units/HypeFlow.service"
 trap - EXIT HUP INT TERM
