@@ -3,6 +3,7 @@ name = "hype-flow"
 version = "0.1.0"
 edition = "2024"
 description = "Native offline dictation for niri"
+license = "MIT"
 default-run = "hype-flow"
 
 [features]
