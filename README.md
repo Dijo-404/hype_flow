@@ -216,7 +216,7 @@ The app sends PCM audio to the Rust worker through anonymous pipes. It decodes c
 .
 ├── src/       # Desktop app, dictation pipeline, and evaluator
 ├── worker/    # Rust inference worker and pinned native bindings
-├── assets/    # Embedded stylesheet, logo, and common-word list
+├── assets/    # Embedded stylesheet, logo, common-word list, and encoder recipe
 ├── tools/     # Installer, binding generator, and evaluation tools
 ├── tests/     # Rust and Python checks, fixtures, and desktop drivers
 ├── docs/      # Configuration, evaluation results, and provenance

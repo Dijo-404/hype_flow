@@ -1,0 +1,6 @@
+assets/unified-encoder.recipe.bz2, which is also compiled into the hype-flow binary, contains
+weights from NVIDIA Parakeet Unified EN 0.6B:
+
+Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+
+The agreement is in docs/licenses/nvidia-open-model.txt.

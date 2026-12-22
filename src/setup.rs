@@ -364,6 +364,13 @@ fn model_installed(model: &Path, specification: &ModelSpec) -> bool {
     model_has_bytes(model, specification, specification.bytes + extra)
 }
 
+/// The published encoder is slower with VNNI, and the rebuilt one is less accurate without it.
+fn wrong_encoder_for_cpu(model: &Path, specification: &ModelSpec, vnni: bool) -> bool {
+    let extra = if vnni { 0 } else { rebuild::EXTRA_BYTES };
+    specification.name == MODEL_NAME
+        && model_has_bytes(model, specification, specification.bytes + extra)
+}
+
 fn rebuilds_encoder(specification: &ModelSpec) -> bool {
     specification.name == MODEL_NAME && rebuild::supported()
 }
@@ -485,18 +492,17 @@ fn activate(stage: TempDir, targets: &[(PathBuf, PathBuf)]) -> Result<()> {
 pub fn ensure_installed(values: &Config) -> Result<()> {
     let root = data_dir();
     let spec = model_spec(&values.model_variant)?;
-    let managed = root.join("models").join(spec.name);
-    // An older managed install works, but its published encoder is slower.
-    let outdated = Path::new(&values.model) == managed
-        && rebuilds_encoder(&spec)
-        && model_has_bytes(&managed, &spec, spec.bytes);
-    if assets_ready(values) && !outdated {
+    let model = root.join("models").join(spec.name);
+    let managed = Path::new(&values.model) == model
+        && Path::new(&values.server) == root.join("backend/parakeet/recognizer");
+    if assets_ready(values)
+        && !(managed && wrong_encoder_for_cpu(&model, &spec, rebuild::supported()))
+    {
         println!("Speech model already installed");
         return Ok(());
     }
     ensure!(
-        Path::new(&values.model) == managed
-            && Path::new(&values.server) == root.join("backend/parakeet/recognizer"),
+        managed,
         "The configured speech model or worker uses a custom path. Repair it or choose a managed model in Hype Flow settings."
     );
     install_variant(&values.model_variant, |message| println!("{message}"))?;
@@ -559,9 +565,17 @@ fn install_from(
     let model_target = models.join(specification.name);
     // A stale worker or audio model alone must not unpack the speech model again.
     let reuse_model = model_installed(&model_target, specification);
-    // An intact published model only needs its encoder rebuilt.
-    let published =
-        !reuse_model && model_has_bytes(&model_target, specification, specification.bytes);
+    let stage = Builder::new().prefix(".parakeet-").tempdir_in(root)?;
+    let rebuilt = stage.path().join("encoder.rebuilt");
+    let rebuild_from = |source: &Path| {
+        progress("Optimizing the speech model for this CPU");
+        rebuild::encoder(&source.join(MODEL_FILES[0]), &rebuilt)
+    };
+    // An intact published model needs no download. A damaged one falls back to the archive.
+    let published = !reuse_model
+        && rebuilds_encoder(specification)
+        && model_has_bytes(&model_target, specification, specification.bytes)
+        && rebuild_from(&model_target).is_ok();
     let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
     if !reuse_model && !published {
         fetch(
@@ -579,7 +593,6 @@ fn install_from(
         fetch(url, &models.join(name), expected)?;
     }
 
-    let stage = Builder::new().prefix(".parakeet-").tempdir_in(root)?;
     let runtime = stage.path().join("runtime");
     let model = stage.path().join("model");
     progress("Installing speech runtime");
@@ -598,11 +611,13 @@ fn install_from(
             )?;
         }
         if rebuilds_encoder(specification) {
-            progress("Optimizing the speech model for this CPU");
-            let source = if published { &model_target } else { &model };
-            let rebuilt = model.join("encoder.rebuilt");
-            rebuild::encoder(&source.join(MODEL_FILES[0]), &rebuilt)?;
-            fs::rename(rebuilt, model.join(MODEL_FILES[0]))?;
+            if !published {
+                if exists(&rebuilt)? {
+                    fs::remove_file(&rebuilt)?;
+                }
+                rebuild_from(&model)?;
+            }
+            fs::rename(&rebuilt, model.join(MODEL_FILES[0]))?;
         }
         if specification.boosting && !published {
             let tokenizer = downloads.join("parakeet-unified-tokenizer.model");
@@ -621,7 +636,7 @@ fn install_from(
             for entry in fs::read_dir(&model_target)? {
                 let entry = entry?;
                 let staged = model.join(entry.file_name());
-                if entry.file_type()?.is_file() && !exists(&staged)? {
+                if entry.path().is_file() && !exists(&staged)? {
                     fs::copy(entry.path(), staged)?;
                 }
             }
@@ -648,6 +663,13 @@ fn install_from(
         return Err(io::Error::last_os_error()).context("Could not flush staged speech files");
     }
     activate(stage, &targets)?;
+    if published {
+        // The published encoder can be downloaded again, so do not keep a second copy.
+        let previous = models.join(format!("{}.previous", specification.name));
+        if !previous.is_symlink() {
+            let _ = fs::remove_file(previous.join(MODEL_FILES[0]));
+        }
+    }
     // The verified archive is fully extracted; keeping it would double the model's disk use.
     let _ = fs::remove_file(&model_archive);
     progress("Speech model ready");
@@ -856,6 +878,27 @@ mod tests {
             fs::read(model.join("session.cfg")).unwrap(),
             b"EnableCpuMemArena=0\n"
         );
+    }
+
+    #[test]
+    fn encoder_form_must_match_the_cpu() {
+        let root = tempfile::tempdir().unwrap();
+        let specification = ModelSpec {
+            bytes: 4,
+            boosting: false,
+            ..model_spec("unified").unwrap()
+        };
+        for name in MODEL_FILES {
+            fs::write(root.path().join(name), b"x").unwrap();
+        }
+        let wrong = |vnni| wrong_encoder_for_cpu(root.path(), &specification, vnni);
+        assert!(wrong(true) && !wrong(false));
+        let encoder = File::create(root.path().join(MODEL_FILES[0])).unwrap();
+        encoder.set_len(1 + rebuild::EXTRA_BYTES).unwrap();
+        assert!(!wrong(true) && wrong(false));
+        // A user's own encoder in the managed folder is never replaced.
+        encoder.set_len(9).unwrap();
+        assert!(!wrong(true) && !wrong(false));
     }
 
     #[test]
