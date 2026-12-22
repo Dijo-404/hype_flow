@@ -234,7 +234,9 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
             };
             let Some(log_probability) = probabilities[index]
                 .as_f64()
-                .filter(|p| p.is_finite() && *p <= 0.0)
+                // Vocabulary boosting adds up to 3.0 to the reported value.
+                .filter(|p| p.is_finite() && *p <= 3.0)
+                .map(|p| p.min(0.0))
             else {
                 valid = false;
                 break;
@@ -790,13 +792,21 @@ mod confidence_tests {
         assert!(
             transcription(
                 &json!({"text":"bad confidence","tokens":["▁bad"],
-            "timestamps":[0.2],"ys_log_probs":[0.8]}),
+            "timestamps":[0.2],"ys_log_probs":[8.0]}),
                 1.0
             )
             .unwrap()
             .words
             .is_empty()
         );
+        let boosted = transcription(
+            &json!({"text":"niri now","tokens":["▁niri", "▁now"],
+                "timestamps":[0.2, 0.5],"ys_log_probs":[0.8, -0.2]}),
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(boosted.words[0].min_log_probability, 0.0);
+        assert_eq!(boosted.words[1].min_log_probability, -0.2);
     }
 
     #[test]

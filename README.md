@@ -125,6 +125,8 @@ Setup verifies the model and native runtime before activation. On CPUs with AVX-
 | `hype-flow --cancel`     | Cancel recording or inference.                                                                      |
 | `hype-flow --help`       | Show the GApplication command-line options.                                                         |
 
+While Hype Flow is running, `gapplication action dev.hype.Flow copy-last` copies the last transcript again. Use `copy-raw` for the original. Both can be bound to a key.
+
 ### Service
 
 Hype Flow runs as one systemd user service named `HypeFlow`. The app, microphone capture, recognizer, and clipboard helpers all run inside it. Opening the app or pressing a shortcut starts the service when needed. Without systemd, the app runs on its own.
@@ -150,7 +152,7 @@ When a compatible Hype Niri notch is running, it shows recording state and provi
 
 ### Examples
 
-**Correct the way a name is written.** In **Text cleanup**, add one literal correction per line. Matching ignores case and uses whole words or phrases.
+**Correct the way a name is written.** In **Vocabulary → Fix a word**, enter what it typed and what you said. To edit every rule, open **Text cleanup** and add one literal correction per line. Matching ignores case and uses whole words or phrases.
 
 ```text
 open ai => OpenAI

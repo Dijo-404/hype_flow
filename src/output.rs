@@ -152,7 +152,7 @@ fn write_clipboard(args: &[&str], data: Option<&[u8]>) -> Result<()> {
     let output = run_command_without_stderr(command.args(args), data, CLIPBOARD_TIMEOUT)?;
     ensure!(
         output.status.success(),
-        "wl-copy failed with {}",
+        "wl-copy failed with {}. Hype Flow needs wl-clipboard 2.3 or newer",
         output.status
     );
     Ok(())
