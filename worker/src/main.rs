@@ -739,6 +739,44 @@ fn split_samples(mut audio: &[f32], maximum: usize) -> Vec<std::ops::Range<usize
     pieces
 }
 
+/// Parses a kernel CPU list such as "0-3,8".
+fn cpu_list(text: &str) -> Option<Vec<usize>> {
+    let mut cpus = Vec::new();
+    for part in text.trim().split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        cpus.extend(first.parse::<usize>().ok()?..=last.parse().ok()?);
+    }
+    Some(cpus)
+}
+
+/// On hybrid Intel CPUs, one decode thread on an efficiency core slows every step.
+fn prefer_fast_cores(threads: usize) {
+    let Some(fast) = std::fs::read_to_string("/sys/devices/cpu_core/cpus")
+        .ok()
+        .and_then(|text| cpu_list(&text))
+    else {
+        return;
+    };
+    // SAFETY: both calls receive a valid set and its exact size; pid 0 is this process.
+    unsafe {
+        let mut allowed: libc::cpu_set_t = std::mem::zeroed();
+        let size = size_of::<libc::cpu_set_t>();
+        if libc::sched_getaffinity(0, size, &mut allowed) != 0 {
+            return;
+        }
+        let mut chosen: libc::cpu_set_t = std::mem::zeroed();
+        for cpu in fast {
+            if cpu < libc::CPU_SETSIZE as usize && libc::CPU_ISSET(cpu, &allowed) {
+                libc::CPU_SET(cpu, &mut chosen);
+            }
+        }
+        // Keep the original set when it leaves too few fast cores for the decode threads.
+        if libc::CPU_COUNT(&chosen) as usize >= threads {
+            libc::sched_setaffinity(0, size, &chosen);
+        }
+    }
+}
+
 fn run(options: &Options, input: &mut impl Read, output: &mut impl Write) -> Result<ExitCode> {
     let binary = env::current_exe().context("locate recognizer executable")?;
     let library = binary
@@ -747,6 +785,8 @@ fn run(options: &Options, input: &mut impl Read, output: &mut impl Write) -> Res
         .join("lib/libsherpa-onnx-c-api.so");
     let api = unsafe { SherpaApi::new(&library) }
         .with_context(|| format!("load {}", library.display()))?;
+    // Threads that the runtime starts from here on inherit the choice.
+    prefer_fast_cores(options.threads as usize);
     let decoder = Decoder::new(&api, options)?;
     if options.warmup {
         decoder.decode(vec![0.0; SAMPLE_RATE as usize])?;
@@ -783,6 +823,14 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kernel_cpu_lists_parse_or_are_ignored() {
+        assert_eq!(cpu_list("0-3,8\n"), Some(vec![0, 1, 2, 3, 8]));
+        assert_eq!(cpu_list("5"), Some(vec![5]));
+        assert_eq!(cpu_list(""), None);
+        assert_eq!(cpu_list("a-b"), None);
+    }
+
     #[test]
     fn energy_retry_rejects_silence_and_clicks() {
         assert!(!audible_speech(&vec![0.0; 16000]));

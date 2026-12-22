@@ -127,6 +127,11 @@ run of 14 clips with four threads on a Core Ultra 9 185H, the minimum of three d
 fell from 373 to 215 ms at p50 and from 798 to 409 ms at p95. Other programs were
 using the CPU, so only the ratio is meaningful.
 
+On hybrid Intel CPUs the recognizer keeps its threads on the performance cores. Three
+interleaved runs on the same host cut decode time by 21 to 29% with identical text, and
+by 11% with eight busy processes. It was 9% slower when another program was pinned to
+those same cores. Six threads gave no gain.
+
 A noisy and quiet speech check mixed public clips with DEMAND room recordings. On 75
 clips the published encoder scored 8.73% with default settings. Noise suppression with
 gain off and the soft-speech retry on scored 11.81% (paired difference 1.4 to 5.1

@@ -364,6 +364,11 @@ fn model_installed(model: &Path, specification: &ModelSpec) -> bool {
     model_has_bytes(model, specification, specification.bytes + extra)
 }
 
+/// An older worker still runs, so only setup replaces it.
+fn worker_differs(shipped: &Path, installed: &Path) -> bool {
+    matches!((fs::read(shipped), fs::read(installed)), (Ok(shipped), Ok(installed)) if shipped != installed)
+}
+
 /// The published encoder is slower with VNNI, and the rebuilt one is less accurate without it.
 fn wrong_encoder_for_cpu(model: &Path, specification: &ModelSpec, vnni: bool) -> bool {
     let extra = if vnni { 0 } else { rebuild::EXTRA_BYTES };
@@ -495,8 +500,11 @@ pub fn ensure_installed(values: &Config) -> Result<()> {
     let model = root.join("models").join(spec.name);
     let managed = Path::new(&values.model) == model
         && Path::new(&values.server) == root.join("backend/parakeet/recognizer");
+    let shipped = env::current_exe()?.with_file_name("hype-flow-recognizer");
     if assets_ready(values)
-        && !(managed && wrong_encoder_for_cpu(&model, &spec, rebuild::supported()))
+        && !(managed
+            && (wrong_encoder_for_cpu(&model, &spec, rebuild::supported())
+                || worker_differs(&shipped, Path::new(&values.server))))
     {
         println!("Speech model already installed");
         return Ok(());
@@ -878,6 +886,19 @@ mod tests {
             fs::read(model.join("session.cfg")).unwrap(),
             b"EnableCpuMemArena=0\n"
         );
+    }
+
+    #[test]
+    fn setup_replaces_only_a_different_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let (shipped, installed) = (root.path().join("new"), root.path().join("old"));
+        assert!(!worker_differs(&shipped, &installed));
+        fs::write(&installed, b"a").unwrap();
+        assert!(!worker_differs(&shipped, &installed));
+        fs::write(&shipped, b"b").unwrap();
+        assert!(worker_differs(&shipped, &installed));
+        fs::write(&shipped, b"a").unwrap();
+        assert!(!worker_differs(&shipped, &installed));
     }
 
     #[test]
