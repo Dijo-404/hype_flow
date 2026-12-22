@@ -86,6 +86,15 @@ pub fn split_at_pauses_with_limit(pcm: &[u8], maximum_seconds: usize) -> Vec<&[u
     slices
 }
 
+fn power(pcm: &[u8]) -> f64 {
+    let samples = pcm.as_chunks::<2>().0;
+    let sum: f64 = samples
+        .iter()
+        .map(|sample| (f64::from(i16::from_le_bytes(*sample)) / 32768.0).powi(2))
+        .sum();
+    sum / samples.len().max(1) as f64
+}
+
 /// Commit at pauses after five seconds, or at the bounded decode limit.
 pub(crate) fn eager_cut(pcm: &[u8], maximum_seconds: usize, ctc: bool) -> Option<usize> {
     let maximum = maximum_seconds.max(5) * SECOND;
@@ -105,17 +114,9 @@ pub(crate) fn eager_cut(pcm: &[u8], maximum_seconds: usize, ctc: bool) -> Option
     }
     const QUIET: usize = SECOND * 3 / 5;
     if pcm.len() + padding >= 5 * SECOND + QUIET {
-        let tail = &pcm[pcm.len() - QUIET..];
-        let sum: f64 = tail
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|sample| {
-                let sample = f64::from(i16::from_le_bytes(*sample)) / 32768.0;
-                sample * sample
-            })
-            .sum();
-        if (sum / (QUIET / 2) as f64).sqrt() < 0.003 {
+        let tail = power(&pcm[pcm.len() - QUIET..]);
+        // A quiet voice also stays under the fixed level, so a pause must be 20 dB below the piece.
+        if tail < 0.003 * 0.003 && tail <= 0.01 * power(pcm) {
             return Some((pcm.len() - QUIET / 2).min(maximum));
         }
     }
@@ -145,6 +146,22 @@ mod bounded_tests {
         assert_eq!(
             eager_cut(&vec![0x7f; 20 * SECOND + SECOND / 2], 20, false),
             Some(20 * SECOND)
+        );
+    }
+
+    #[test]
+    fn eager_commit_keeps_quiet_speech_whole() {
+        // A steady voice near -54 dBFS is below the fixed pause level for its whole length.
+        let mut pcm: Vec<u8> = [64_i16, -64]
+            .repeat(6 * SECOND / 4)
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        assert_eq!(eager_cut(&pcm, 15, false), None);
+        pcm.extend(vec![0; SECOND * 3 / 5]);
+        assert_eq!(
+            eager_cut(&pcm, 15, false),
+            Some(6 * SECOND + SECOND * 3 / 10)
         );
     }
 

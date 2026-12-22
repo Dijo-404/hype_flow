@@ -602,7 +602,7 @@ impl Recorder {
 
     pub fn stop(self) -> Result<Vec<u8>> {
         let Self {
-            mut capture,
+            capture,
             hold,
             idle_epoch,
             eager: _,
@@ -631,9 +631,9 @@ impl Recorder {
                 return Ok(Vec::from(session.pcm));
             }
         }
-        capture.close()?;
-        let final_error = capture.state.lock().unwrap().failure.take();
-        if let Some(error) = old_error.or(final_error) {
+        // The audio is complete, so decoding need not wait for pw-record to exit.
+        thread::spawn(move || drop(capture));
+        if let Some(error) = old_error {
             bail!(error);
         }
         Ok(Vec::from(session.pcm))
