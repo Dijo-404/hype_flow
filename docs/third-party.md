@@ -60,6 +60,16 @@ Upstream: [sherpa-onnx v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/t
 
 Sherpa-onnx's Apache 2.0 license: [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt). ONNX Runtime's MIT notice is retained at [licenses/onnxruntime.txt](licenses/onnxruntime.txt), from its [upstream license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE).
 
+## Punctuation model
+
+The speech worker uses [Edge-Punct-Casing](https://huggingface.co/frankyoujian/Edge-Punct-Casing), a small English punctuation model under the Apache License 2.0, to find a full stop or question mark that is missing between two pieces of a dictation. Setup downloads the [sherpa-onnx export](https://github.com/k2-fsa/sherpa-onnx/releases/tag/punctuation-models) with the speech model:
+
+- Archive: `sherpa-onnx-online-punct-en-2024-08-06.tar.bz2`, 30,667,839 bytes.
+- SHA-256: `9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d`.
+- Installed files: `model.int8.onnx` (7,490,500 bytes) and `bpe.vocab` (149,430 bytes), in `punct-en-int8` beside the speech model.
+
+The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt).
+
 ## Grammar model
 
 **Fix small grammar mistakes** uses [proofbird/gector-bert-en](https://huggingface.co/proofbird/gector-bert-en) 2.5.0 at revision `354551555cd94befefccfabe3f77abc3a7641ca6`, an edit tagger under the Apache License 2.0.
@@ -94,7 +104,7 @@ later. Existing model notices and reference-project credits remain applicable.
 
 The C API header SHA-256 is
 `2a1b95084be8fd1deb3228fcad2fd3f7f0258b64582f7402281ec174c7b7f4ce`.
-All 33 concrete generated struct sizes/alignments and 155 field offsets were
+All 35 concrete generated struct sizes/alignments and 161 field offsets were
 compared independently to a C compiler using this header. Normal builds use
 the checked-in bindings and require neither a generator nor installed model files.
 
@@ -103,7 +113,7 @@ cargo install bindgen-cli --version 0.72.1 --locked
 sh tools/bindings.sh /path/to/sherpa-onnx/c-api/c-api.h
 ```
 
-The script verifies the header digest, derives the 21-function allowlist from
+The script verifies the header digest, derives the 25-function allowlist from
 the Rust worker's API calls, and runs bindgen.
 Regeneration was verified byte-for-byte against the checked-in output.
 

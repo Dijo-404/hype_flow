@@ -61,6 +61,26 @@ fn joined_pieces_read_as_one_sentence() {
         text.append(piece(second), 0.0);
         assert_eq!(text.text, joined);
     }
+    for (first, stop, second, joined) in [
+        ("we went home", '.', "The house", "we went home. The house"),
+        ("did it rain", '?', "My coat", "did it rain? My coat"),
+        (
+            "we went home",
+            '.',
+            "Full stop. So",
+            "we went home Full stop. So",
+        ),
+        ("", '.', "The house", "The house"),
+        ("we went home.", '.', "The house", "we went home. The house"),
+    ] {
+        let mut text = piece(first);
+        let second = Transcription {
+            stop: Some(stop),
+            ..piece(second)
+        };
+        text.append(second, 0.0);
+        assert_eq!(text.text, joined);
+    }
 }
 
 #[test]

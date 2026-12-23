@@ -163,8 +163,8 @@ def session_configurations(args, root):
     for asset in original.iterdir():
         if asset.is_file():
             (model / asset.name).symlink_to(asset)
-    for name in ("silero_vad.onnx", "gtcrn_simple.onnx"):
-        if (original.parent / name).is_file():
+    for name in ("silero_vad.onnx", "gtcrn_simple.onnx", "punct-en-int8"):
+        if (original.parent / name).exists():
             (root / name).symlink_to(original.parent / name)
     result = []
     for name, entry in [

@@ -2,7 +2,7 @@
 
 include!("types.rs");
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -113,6 +113,20 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
 ) -> *const SherpaOnnxOfflineRecognizerResult {
     let samples = &*p.cast::<Vec<f32>>();
     static RESULTS: AtomicUsize = AtomicUsize::new(0);
+    const JOINS: [&str; 12] = [
+        "We went home",
+        "The house, was dark",
+        "and cold",
+        "And quiet",
+        "I'm sure.",
+        "Then we left",
+        "",
+        "Did it rain",
+        "Nobody",
+        "",
+        "Nobody knows",
+        "Odd words",
+    ];
     let json = if mode("ctc-pause") {
         assert_eq!(samples.len(), 19_200);
         assert_eq!(samples[12_000 - 800], 12_000.0 / 65536.0);
@@ -124,6 +138,8 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
             assert_eq!(samples.len(), 20_000);
             "{\"text\":\"recovered\"}".to_owned()
         }
+    } else if mode("joins") {
+        format!("{{\"text\":\"{}\"}}", JOINS[RESULTS.fetch_add(1, Relaxed)])
     } else if mode("multi-piece") {
         format!("{{\"text\":\"{}\",\"timestamps\":[0.5]}}", samples.len())
     } else if mode("oversize-result") {
@@ -321,4 +337,43 @@ unsafe extern "C" fn SherpaOnnxDestroyDenoisedAudio(p: *const SherpaOnnxDenoised
     drop(Box::from_raw(samples));
     PENDING_AUDIO.fetch_sub(1, Relaxed);
     eprintln!("drop audio");
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxCreateOnlinePunctuation(
+    config: *const SherpaOnnxOnlinePunctuationConfig,
+) -> *const SherpaOnnxOnlinePunctuation {
+    let model = &(*config).model;
+    assert_eq!(CStr::from_ptr(model.cnn_bilstm), c"punct/model.int8.onnx");
+    assert_eq!(CStr::from_ptr(model.bpe_vocab), c"punct/bpe.vocab");
+    assert_eq!(CStr::from_ptr(model.provider), c"cpu");
+    assert_eq!(model.num_threads, 1);
+    handle()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxDestroyOnlinePunctuation(p: *const SherpaOnnxOnlinePunctuation) {
+    free_handle(p, "punctuation");
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxOnlinePunctuationAddPunct(
+    _: *const SherpaOnnxOnlinePunctuation,
+    text: *const c_char,
+) -> *const c_char {
+    let marked = match CStr::from_ptr(text).to_str().unwrap() {
+        "we went home the house was dark" => "We went home. The house was dark.",
+        "then we left did it rain" => "Then we left, did it rain?",
+        "did it rain nobody" => "Did it rain? Nobody.",
+        "did it rain nobody knows" => "Did it rain? Nobody knows.",
+        "nobody knows odd words" => "Nobody knows. Odd.",
+        text => panic!("unexpected {text}"),
+    };
+    CString::new(marked).unwrap().into_raw()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxOnlinePunctuationFreeText(text: *const c_char) {
+    drop(CString::from_raw(text.cast_mut()));
+    eprintln!("drop text");
 }

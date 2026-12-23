@@ -1,5 +1,5 @@
 use std::env;
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -33,6 +33,7 @@ const PAD_AFTER: i64 = 3_200;
 const USAGE: u8 = 64;
 const TEXT_REQUEST: usize = 1 << 31;
 const MAX_TEXT: usize = 16 * 1024;
+const MID_SENTENCE: &str = "i and or while which because that than when where who whose to of";
 
 struct Options {
     encoder: CString,
@@ -45,6 +46,7 @@ struct Options {
     hotwords: Option<(CString, f32)>,
     vad: Option<CString>,
     denoiser: Option<CString>,
+    punctuation: Option<[CString; 2]>,
     grammar: Option<PathBuf>,
     warmup: bool,
     normalize_gain: bool,
@@ -68,6 +70,7 @@ impl Options {
         let mut ctc = false;
         let mut vad = None;
         let mut denoiser = None;
+        let mut punctuation = None;
         let mut grammar = None;
         let mut warmup = false;
         let mut normalize_gain = false;
@@ -85,6 +88,13 @@ impl Options {
                 b"--ctc" => ctc = true,
                 b"--vad" => vad = Some(CString::new(args.next()?.as_bytes()).ok()?),
                 b"--denoise" => denoiser = Some(CString::new(args.next()?.as_bytes()).ok()?),
+                b"--punctuation" => {
+                    let directory = args.next()?;
+                    let file = |name: &str| {
+                        CString::new([directory.as_bytes(), name.as_bytes()].concat()).ok()
+                    };
+                    punctuation = Some([file("/model.int8.onnx")?, file("/bpe.vocab")?]);
+                }
                 b"--grammar" => grammar = Some(PathBuf::from(args.next()?)),
                 b"--warmup" => warmup = true,
                 b"--normalize-gain" => normalize_gain = true,
@@ -171,6 +181,7 @@ impl Options {
             hotwords,
             vad,
             denoiser,
+            punctuation,
             grammar,
             warmup,
             normalize_gain,
@@ -257,11 +268,31 @@ impl<T> Drop for Native<'_, T> {
     }
 }
 
+#[derive(Default)]
+struct Heard {
+    samples: Vec<f32>,
+    before: String,
+    text: String,
+}
+
+impl Heard {
+    fn advance(&mut self, samples: &[f32]) {
+        let mut pairs = samples.iter().zip(&self.samples);
+        if pairs.all(|(new, old)| new == old) {
+            self.text.clone_from(&self.before);
+        } else {
+            self.before.clone_from(&self.text);
+        }
+        self.samples = samples.to_vec();
+    }
+}
+
 struct Decoder<'api> {
     api: &'api SherpaApi,
     vad: Option<Native<'api, SherpaOnnxVoiceActivityDetector>>,
     quiet_vad: Option<Native<'api, SherpaOnnxVoiceActivityDetector>>,
     denoiser: Option<Native<'api, SherpaOnnxOfflineSpeechDenoiser>>,
+    punctuation: Option<Native<'api, SherpaOnnxOnlinePunctuation>>,
     recognizer: Native<'api, SherpaOnnxOfflineRecognizer>,
     maximum: usize,
     preserve_pauses: bool,
@@ -369,12 +400,34 @@ impl<'api> Decoder<'api> {
         } else {
             None
         };
+        let punctuation = options
+            .punctuation
+            .as_ref()
+            .map(|[model, vocabulary]| {
+                let config = SherpaOnnxOnlinePunctuationConfig {
+                    model: SherpaOnnxOnlinePunctuationModelConfig {
+                        cnn_bilstm: model.as_ptr(),
+                        bpe_vocab: vocabulary.as_ptr(),
+                        num_threads: 1,
+                        provider: options.provider.as_ptr(),
+                        ..Default::default()
+                    },
+                };
+                Native::new(
+                    api,
+                    unsafe { (api.SherpaOnnxCreateOnlinePunctuation)(&config) },
+                    api.SherpaOnnxDestroyOnlinePunctuation,
+                )
+                .context("initialize punctuation model")
+            })
+            .transpose()?;
 
         Ok(Self {
             api,
             vad,
             quiet_vad,
             denoiser,
+            punctuation,
             recognizer,
             maximum: options.max_piece_seconds * SAMPLE_RATE as usize,
             preserve_pauses: options.ctc.is_some(),
@@ -383,7 +436,8 @@ impl<'api> Decoder<'api> {
         })
     }
 
-    fn process(&self, samples: Vec<f32>, output: &mut impl Write) -> Result<()> {
+    fn process(&self, samples: Vec<f32>, heard: &mut Heard, output: &mut impl Write) -> Result<()> {
+        heard.advance(&samples);
         let api = self.api;
         let clean = self.denoiser.as_ref().and_then(|denoiser| {
             Native::new(
@@ -449,7 +503,61 @@ impl<'api> Decoder<'api> {
                 response = self.decode_audio(fallback, &[])?;
             }
         }
+        if let Some(punctuation) = &self.punctuation {
+            let mut value: serde_json::Value = serde_json::from_slice(&response)?;
+            let text = value["text"].as_str().unwrap_or_default().trim().to_owned();
+            if !text.is_empty() {
+                if let Some(stop) = self.stop_between(punctuation, &heard.before, &text) {
+                    value["stop"] = serde_json::json!(stop);
+                    response = serde_json::to_vec(&value)?;
+                }
+                heard.text = text;
+            }
+        }
         send_result(output, &response).context("write offline stream result")
+    }
+
+    fn stop_between(
+        &self,
+        punctuation: &Native<'_, SherpaOnnxOnlinePunctuation>,
+        before: &str,
+        after: &str,
+    ) -> Option<char> {
+        let api = self.api;
+        let words = |text: &str| -> Vec<String> {
+            text.split_whitespace()
+                .map(|word| word.trim_matches(|letter: char| !letter.is_alphanumeric()))
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        };
+        let first = after
+            .split(|letter: char| !letter.is_alphanumeric())
+            .next()?;
+        if !before.ends_with(char::is_alphanumeric)
+            || !first.starts_with(char::is_uppercase)
+            || MID_SENTENCE
+                .split(' ')
+                .any(|word| first.eq_ignore_ascii_case(word))
+        {
+            return None;
+        }
+        let mut spoken = words(before);
+        let last = spoken.len() - 1;
+        spoken.extend(words(after));
+        let text = CString::new(spoken.join(" ")).ok()?;
+        let marked = Native::new(
+            api,
+            unsafe {
+                (api.SherpaOnnxOnlinePunctuationAddPunct)(punctuation.as_ptr(), text.as_ptr())
+            },
+            api.SherpaOnnxOnlinePunctuationFreeText,
+        )?;
+        let marked = unsafe { CStr::from_ptr(marked.as_ptr()) }.to_str().ok()?;
+        let marked: Vec<_> = marked.split_whitespace().collect();
+        (marked.len() == spoken.len())
+            .then(|| marked[last].chars().last())?
+            .filter(|mark| matches!(mark, '.' | '?'))
     }
 
     fn decode_audio(&self, audio: Vec<f32>, time_map: &[SpeechRange]) -> Result<Vec<u8>> {
@@ -822,11 +930,12 @@ fn serve(
     output: &mut impl Write,
 ) -> Result<ExitCode> {
     let mut known = Known::new();
+    let mut heard = Heard::default();
     loop {
         match read_count(input) {
             Ok(None) => return Ok(ExitCode::SUCCESS),
             Ok(Some(count)) if (1..=MAX_SAMPLES).contains(&count) => {
-                decoder.process(read_samples(input, count)?, output)?;
+                decoder.process(read_samples(input, count)?, &mut heard, output)?;
             }
             Ok(Some(count)) if (TEXT_REQUEST..=TEXT_REQUEST + MAX_TEXT).contains(&count) => {
                 let mut text = vec![0; count - TEXT_REQUEST];

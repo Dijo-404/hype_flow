@@ -152,7 +152,7 @@ pub fn provider(values: &Config) -> String {
     }
 }
 
-pub const NATIVE_VERSION: &str = "12";
+pub const NATIVE_VERSION: &str = "13";
 const TOKENIZER_REVISION: &str = "7a16ff98b72e5b0beba6f182a5357c704d977b15";
 const TOKENIZER_SHA256: &str = "07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9";
 const AUDIO_MODELS: &[(&str, &str, &str)] = &[
@@ -167,6 +167,22 @@ const AUDIO_MODELS: &[(&str, &str, &str)] = &[
         "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
     ),
 ];
+
+const PUNCTUATION_NAME: &str = "punct-en-int8";
+const PUNCTUATION_ARCHIVE: &str = "sherpa-onnx-online-punct-en-2024-08-06.tar.bz2";
+const PUNCTUATION_SHA256: &str = "9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d";
+const PUNCTUATION_FILES: &[&str] = &["model.int8.onnx", "bpe.vocab"];
+const PUNCTUATION_BYTES: u64 = 7_639_930;
+
+pub fn punctuation_dir(model: &Path) -> PathBuf {
+    model.with_file_name(PUNCTUATION_NAME)
+}
+
+pub fn punctuation_ready(directory: &Path) -> bool {
+    PUNCTUATION_FILES
+        .iter()
+        .all(|name| non_empty(&directory.join(name)))
+}
 
 const GRAMMAR_NAME: &str = "gector-bert-en-int8";
 const GRAMMAR_MODEL: &str = "model.int8.onnx";
@@ -831,6 +847,27 @@ fn install_from(
         fetch(url, &models.join(name), expected)?;
     }
 
+    let punctuation = models.join(PUNCTUATION_NAME);
+    let punctuation_archive = downloads.join(PUNCTUATION_ARCHIVE);
+    let mut targets = Vec::new();
+    if !punctuation_ready(&punctuation) {
+        fetch(
+            &format!(
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/{PUNCTUATION_ARCHIVE}"
+            ),
+            &punctuation_archive,
+            PUNCTUATION_SHA256,
+        )?;
+        let staged = stage.path().join("punctuation");
+        extract_model(
+            &punctuation_archive,
+            &staged,
+            PUNCTUATION_FILES,
+            PUNCTUATION_BYTES,
+        )?;
+        targets.push((staged, punctuation));
+    }
+
     let runtime = stage.path().join("runtime");
     progress("Setting up…");
     extract_runtime(&archive, &runtime)?;
@@ -893,7 +930,7 @@ fn install_from(
         .to_str()
         .context("Speech runtime path is not UTF-8")?
         .to_owned();
-    let mut targets = vec![(runtime, runtime_target)];
+    targets.push((runtime, runtime_target));
     if !reuse_model {
         targets.push((model, model_target));
     }
@@ -911,6 +948,7 @@ fn install_from(
         }
     }
     let _ = fs::remove_file(&model_archive);
+    let _ = fs::remove_file(&punctuation_archive);
     progress("Speech model ready");
     Ok((model_path, server_path))
 }
@@ -1073,11 +1111,31 @@ mod tests {
         builder.into_inner().unwrap().finish().unwrap();
     }
 
+    fn write_punctuation_archive(downloads: &Path) {
+        let compressed = bzip2::write::BzEncoder::new(
+            File::create(downloads.join(PUNCTUATION_ARCHIVE)).unwrap(),
+            bzip2::Compression::fast(),
+        );
+        let mut builder = tar::Builder::new(compressed);
+        for (name, size) in PUNCTUATION_FILES.iter().zip([PUNCTUATION_BYTES - 1, 1]) {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(size);
+            header.set_mode(0o600);
+            header.set_cksum();
+            let content = io::repeat(1).take(size);
+            builder
+                .append_data(&mut header, format!("export/{name}"), content)
+                .unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
     #[test]
     fn model_reinstall_keeps_files_the_user_added() {
         let root = tempfile::tempdir().unwrap();
         let downloads = root.path().join("downloads");
         fs::create_dir(&downloads).unwrap();
+        write_punctuation_archive(&downloads);
         write_archive(
             &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
             &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
@@ -1109,6 +1167,8 @@ mod tests {
         )
         .unwrap();
         assert!(model_installed(&model, &specification));
+        assert!(punctuation_ready(&punctuation_dir(&model)));
+        assert!(!downloads.join(PUNCTUATION_ARCHIVE).exists());
         assert_eq!(
             fs::read(model.join("session.cfg")).unwrap(),
             b"EnableCpuMemArena=0\n"
@@ -1225,6 +1285,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let downloads = root.path().join("downloads");
         fs::create_dir(&downloads).unwrap();
+        write_punctuation_archive(&downloads);
         write_archive(
             &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
             &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
@@ -1323,6 +1384,11 @@ mod tests {
         for name in specification.files {
             fs::write(model.join(name), b"x").unwrap();
         }
+        let punctuation = punctuation_dir(&model);
+        fs::create_dir(&punctuation).unwrap();
+        for name in PUNCTUATION_FILES {
+            fs::write(punctuation.join(name), b"x").unwrap();
+        }
         let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
         fs::write(&model_archive, b"cached").unwrap();
         let runtime = root.path().join("backend/parakeet");
@@ -1337,7 +1403,7 @@ mod tests {
             &worker,
             |url, _, _| {
                 ensure!(
-                    !url.ends_with(specification.archive),
+                    !url.ends_with(specification.archive) && !url.ends_with(PUNCTUATION_ARCHIVE),
                     "Model archive fetched again"
                 );
                 Ok(())
@@ -1382,6 +1448,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let downloads = root.path().join("downloads");
             fs::create_dir(&downloads).unwrap();
+            write_punctuation_archive(&downloads);
             write_archive(
                 &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
                 &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
@@ -1432,6 +1499,7 @@ mod tests {
         let root = tempfile::tempdir_in(".").unwrap();
         let downloads = root.path().join("downloads");
         fs::create_dir(&downloads).unwrap();
+        write_punctuation_archive(&downloads);
         write_archive(
             &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
             &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],

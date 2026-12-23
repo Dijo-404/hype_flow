@@ -48,7 +48,8 @@ corrections = ""
 
 filter_words = true
 blocked_words = "um, uh, erm, umm, uhh"
-# Optional adjacent repeated-word removal.
+# Optional removal of adjacent repeated words, of repeated small-word phrases
+# ("it will it will be"), and of cut-off starts ("th the").
 # Legitimate doubles (had, that, very, no, yes, ha, so) remain unchanged.
 remove_repetitions = true
 # General > Last dictation, as first heard recovers recognition before text cleanup.
@@ -65,6 +66,7 @@ noise_suppression = false  # Raised word errors on noisy speech in every test so
 
 # Closed pieces decode while recording. Audio leaves the capture buffer once
 # queued; cancellation stops inference and discards the pending pieces.
+# A small model adds a full stop or question mark that is missing between two pieces.
 # Input shorter than 300 ms is rejected before final inference.
 keep_mic_ready = false  # holds the microphone open for 30 seconds after stopping
 # 0 = never; 1, 2, 5, 10, 15, 30, 60 = idle minutes;

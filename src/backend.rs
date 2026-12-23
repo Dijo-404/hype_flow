@@ -3,7 +3,11 @@ use crate::grammar;
 use crate::learned::Learned;
 use crate::process::{CHILD_GRACE, ChildGroup, nonblocking, run_command_until, wait_for_io};
 use crate::segments::{ctc_preroll, split_at_pauses_with_limit};
-use crate::setup::{grammar_dir, grammar_ready, model_files, provider, variant_for_path};
+use crate::setup::{
+    grammar_dir, grammar_ready, model_files, provider, punctuation_dir, punctuation_ready,
+    variant_for_path,
+};
+use crate::text_processing::spoken_punctuation;
 use crate::vocabulary::{hotwords, terms};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -129,11 +133,20 @@ pub struct Transcription {
     pub text: String,
     pub audio_seconds: f64,
     pub words: Vec<WordConfidence>,
+    pub stop: Option<char>,
 }
 
 impl Transcription {
     pub fn append(&mut self, mut other: Self, offset_seconds: f64) {
-        if !self.text.is_empty() && !other.text.is_empty() {
+        if self.text.is_empty() {
+            self.stop = other.stop;
+        } else if !other.text.is_empty() {
+            if let Some(stop) = other.stop
+                && self.text.ends_with(char::is_alphanumeric)
+                && spoken_punctuation(&other.text).starts_with(char::is_alphanumeric)
+            {
+                self.text.push(stop);
+            }
             let first = other
                 .text
                 .split(|c: char| !c.is_alphabetic())
@@ -179,6 +192,9 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
     let mut result = Transcription {
         text,
         audio_seconds,
+        stop: response["stop"]
+            .as_str()
+            .and_then(|stop| stop.chars().next()),
         ..Default::default()
     };
     if let Some(chunks) = response.get("chunks").and_then(Value::as_array) {
@@ -604,6 +620,10 @@ impl Engine {
                 );
                 command.arg(flag).arg(path);
             }
+        }
+        let punctuation = punctuation_dir(model);
+        if punctuation_ready(&punctuation) {
+            command.arg("--punctuation").arg(punctuation);
         }
         let grammar = config.fix_grammar && grammar_ready(config);
         if grammar {

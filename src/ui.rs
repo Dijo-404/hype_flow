@@ -785,7 +785,7 @@ impl Home {
             (
                 "remove_repetitions",
                 "Remove repeated words",
-                "“The the” becomes “the”.",
+                "“The the” becomes “the”, and “it will it will be” becomes “it will be”.",
                 &style,
             ),
             (

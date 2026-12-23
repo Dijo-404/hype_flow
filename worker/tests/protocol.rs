@@ -120,6 +120,7 @@ fn invalid_options_fail_before_loading_native_library() {
         &["model", "2", "--provider", "cpu:/etc/passwd"],
         &["model", "2", "--vad"],
         &["model", "2", "--denoise"],
+        &["model", "2", "--punctuation"],
     ] {
         let output = Command::new(BINARY).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(64), "{args:?}");
@@ -544,4 +545,55 @@ fn audible_empty_recognition_retries_once_only_when_vad_trimmed_audio() {
             if retried { 2 } else { 1 }
         );
     }
+}
+
+#[test]
+fn a_piece_reports_the_stop_missing_before_it() {
+    let stage = staged_worker();
+    let mut command = worker(&stage);
+    command
+        .args(["model", "2", "--punctuation", "punct"])
+        .env("FAKE_SHERPA_MODE", "joins");
+    let pieces: [&[i16]; 12] = [
+        &[1],
+        &[2],
+        &[3],
+        &[4],
+        &[5],
+        &[6],
+        &[7],
+        &[8],
+        &[9],
+        &[9, 1],
+        &[9, 1, 2],
+        &[10],
+    ];
+    let output = run(command, &pieces.map(pcm).concat());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut stdout = output.stdout.as_slice();
+    assert_eq!(frame(&mut stdout), READY);
+    for expected in [
+        r#"{"text":"We went home"}"#,
+        r#"{"stop":".","text":"The house, was dark"}"#,
+        r#"{"text":"and cold"}"#,
+        r#"{"text":"And quiet"}"#,
+        r#"{"text":"I'm sure."}"#,
+        r#"{"text":"Then we left"}"#,
+        r#"{"text":""}"#,
+        r#"{"text":"Did it rain"}"#,
+        r#"{"stop":"?","text":"Nobody"}"#,
+        r#"{"text":""}"#,
+        r#"{"stop":"?","text":"Nobody knows"}"#,
+        r#"{"text":"Odd words"}"#,
+    ] {
+        assert_eq!(String::from_utf8(frame(&mut stdout)).unwrap(), expected);
+    }
+    assert!(stdout.is_empty());
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(diagnostics.matches("drop text").count(), 5);
+    assert_eq!(diagnostics.matches("drop punctuation").count(), 1);
 }

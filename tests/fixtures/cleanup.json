@@ -433,6 +433,16 @@
     "output": "We saw Duran Duran play, knock knock, and I left. He said Okay fine"
   },
   {
+    "input": "It will it will be in the in the box, and I think I think all the all the m missing keys are easy to l lose. When I when I ask, they they can they can say do you do you know a lot of a lot of th th the names, but m m my list is short.",
+    "settings": { "remove_repetitions": true },
+    "output": "It will be in the box, and I think all the missing keys are easy to lose. When I ask, they can say do you know a lot of the names, but my list is short."
+  },
+  {
+    "input": "What it is it is. If I can I can help. The thing about it is it is slow. He goes from time to time to the gym, on and on and on. We have to have to call a spade a spade. I know I know. A friend of a friend of mine has plan B because it's in the, in the box. You and I and I alone. Press the C compiler key n number of times, then find the k key and the d dimensions on a 5 m measuring tape. The value of m must be positive and vitamin b boosts energy. I don't know what time it is it is dark outside. No matter how sure I am I am not going. That is the way it is it is not my fault. These are the shoes they have They have to clean them.",
+    "settings": { "remove_repetitions": true },
+    "output": "What it is it is. If I can I can help. The thing about it is it is slow. He goes from time to time to the gym, on and on and on. We have to have to call a spade a spade. I know I know. A friend of a friend of mine has plan B because it's in the, in the box. You and I and I alone. Press the C compiler key n number of times, then find the k key and the d dimensions on a 5 m measuring tape. The value of m must be positive and vitamin b boosts energy. I don't know what time it is it is dark outside. No matter how sure I am I am not going. That is the way it is it is not my fault. These are the shoes they have They have to clean them."
+  },
+  {
     "input": "the nineteen nineties, the forty niners and a zero day exploit took zero days",
     "settings": { "format_numbers": true },
     "output": "the nineteen nineties, the forty niners and a zero day exploit took 0 days"

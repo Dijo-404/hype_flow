@@ -163,7 +163,6 @@ impl Committed {
         let skipped = !self.transcript.text.is_empty() && quiet_tail(tail, self.limit);
         if !skipped {
             let trial = self.trial.take().filter(|trial| {
-                // The last 0.1 s can hold the click of the stop key.
                 let end = tail.len().saturating_sub(RATE / 5).max(trial.length);
                 tail.get(trial.length..end).is_some_and(|rest| {
                     let floor = 3.0 * quietest(&tail[..end]);

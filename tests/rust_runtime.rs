@@ -267,7 +267,7 @@ send({'ready': True})
 while (payload := read_pcm()) is not None:
     assert any(payload)
     event(str(len(payload) // 32000))
-    send({'text': 'speech', 'tokens': [' speech'], 'timestamps': [0.0],
+    send({'text': 'Speech', 'stop': '.', 'tokens': [' Speech'], 'timestamps': [0.0],
           'durations': [1.0], 'ys_log_probs': [-0.1]})
 "#
     );
@@ -277,12 +277,13 @@ while (payload := read_pcm()) is not None:
     let mut pcm = [1, 0].repeat(15 * RATE);
     pcm.resize(35 * RATE * 2, 0);
     let mut transcript = engine.transcribe_detailed(&pcm).unwrap();
-    assert_eq!(transcript.text, "speech");
+    assert_eq!(transcript.text, "Speech");
     assert_eq!(transcript.audio_seconds, 35.0);
     assert_eq!(event(&events), "15");
     let next = engine.transcribe_detailed(&[1, 0].repeat(RATE)).unwrap();
     assert_eq!(event(&events), "1");
     transcript.append(next, transcript.audio_seconds);
+    assert_eq!(transcript.text, "Speech. Speech");
     assert_eq!(transcript.audio_seconds, 36.0);
     assert_eq!(transcript.words[1].start_seconds, 35.0);
 }
@@ -344,7 +345,8 @@ assert args[13] == '--hotwords'
 hotwords = pathlib.Path(args[14])
 assert hotwords.stat().st_mode & 0o777 == 0o600
 assert args[15:] == ['1.8', '--vad', str(root / 'silero_vad.onnx'),
-                        '--denoise', str(root / 'gtcrn_simple.onnx')]
+                        '--denoise', str(root / 'gtcrn_simple.onnx'),
+                        '--punctuation', str(root / 'punct-en-int8')]
 event(str(hotwords))
 event(hotwords.read_text())
 send({'ready': True})
@@ -359,11 +361,14 @@ read_pcm()
     config.boost_score = 1.8;
     config.cut_silence = true;
     config.noise_suppression = true;
+    fs::create_dir(temp.path().join("punct-en-int8")).unwrap();
     for file in [
         "model/bpe.vocab",
         "model/setup-session.cfg",
         "silero_vad.onnx",
         "gtcrn_simple.onnx",
+        "punct-en-int8/model.int8.onnx",
+        "punct-en-int8/bpe.vocab",
     ] {
         fs::write(temp.path().join(file), "fixture").unwrap();
     }

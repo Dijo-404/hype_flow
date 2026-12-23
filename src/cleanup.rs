@@ -37,6 +37,30 @@ pub(crate) static PROTECTED: LazyLock<FancyRegex> = LazyLock::new(|| {
 static REPEATED: LazyLock<FancyRegex> = LazyLock::new(|| {
     FancyRegex::new(&format!(r"{BOUNDARY}({EDGE}+)(?:{SPACE}+\1{BOUNDARY})+")).unwrap()
 });
+static REPEATED_PHRASE: LazyLock<FancyRegex> = LazyLock::new(|| {
+    let who = "i|you|he|she|it|we|they";
+    let verb = "am|will|can|can['’]t|cannot|won['’]t|(?:is|are|was|were|do|does|did|has|have|had|could|would|should|ai)(?:n['’]t)?";
+    let short =
+        "i['’]m|(?:he|she|it|that|there)['’]s|(?:you|we|they)['’]re|(?:i|you|we|they)['’]ve";
+    let link = "if|when|because|that|but|while|until|whether";
+    let near = "of|in|on|at|for|with|from|by|to|about|like|into|and|be|as|all|some|one|than";
+    FancyRegex::new(&format!(
+        "(?<!{EDGE})((?:{who}|{verb}|{short}|{link}|{near})(?: {EDGE}++){{0,2}}? (?:the|an?|my|your|our|their)\
+        |(?:{link}) (?:{who})|(?:kind|sort|a lot) of\
+        |((?:(?:and|but|so|{link}) )?(?:{who})(?: (?:{verb}))? (?:{verb}|just|not)\
+        |(?:{short}) (?:just|not)|(?:{verb}) (?:{who})|i (?:think|guess)))(?: \\1)+(?= {WORD})"
+    ))
+    .unwrap()
+});
+static CUT_OFF: LazyLock<FancyRegex> = LazyLock::new(|| {
+    let before = "the|a|my|your|our|their|this|to|and|but|so|i|you|we|they|he|she|it|not";
+    FancyRegex::new(&format!(
+        r"(?<!\S)(?:((?i:{before}) )([blmsw]) (?:\2 )*(?=\2[a-z])|(?:th )+(?=th[a-z]))"
+    ))
+    .unwrap()
+});
+const CLAUSE_OPENERS: &str = "what whatever who whoever which whichever that if as when whenever where wherever how however than all everything anything there here though although since once until unless while whether before after of in on at for with from by to about like into way";
+const QUESTION_WORDS: &str = "what how which whose where who";
 static HORIZONTAL_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").unwrap());
 static NOISE_TAGS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)<unk>|\[(?:blank_audio|silence|noise|music|inaudible|applause)\]").unwrap()
@@ -447,7 +471,7 @@ fn near_misses(
     result
 }
 
-fn remove_repetitions(text: &str) -> Result<String> {
+fn remove_repetitions(text: &str, repeated: &FancyRegex) -> Result<String> {
     let mut lowered = String::with_capacity(text.len());
     let mut offsets = Vec::with_capacity(text.len() + 1);
     for (offset, character) in text.char_indices() {
@@ -458,23 +482,33 @@ fn remove_repetitions(text: &str) -> Result<String> {
     offsets.push(text.len());
     let mut output = String::with_capacity(text.len());
     let mut end = 0;
-    for captures in REPEATED.captures_iter(&lowered) {
+    for captures in repeated.captures_iter(&lowered) {
         let captures = captures?;
         let repetition = captures.get(0).unwrap();
         let first_word = captures.get(1).unwrap();
         let original = &text[offsets[first_word.start()]..offsets[first_word.end()]];
         let before = text[..offsets[first_word.start()]].trim_end();
+        let again = text[offsets[first_word.end()]..].trim_start_matches(whitespace);
         let name = original.starts_with(char::is_uppercase)
-            && text[offsets[first_word.end()]..]
-                .trim_start_matches(whitespace)
-                .starts_with(char::is_uppercase)
+            && again.starts_with(char::is_uppercase)
             && original
                 .chars()
                 .nth(1)
-                .is_some_and(|second| !"'’".contains(second))
+                .is_some_and(|second| !"'’ ".contains(second))
             && !before.is_empty()
             && !before.ends_with(['.', '!', '?']);
-        if name || crate::restarts::legitimate_double(first_word.as_str()) {
+        let listed = |list: &str, reach| {
+            let mut words = before.split_whitespace().rev().take(reach);
+            words.any(|word| list.split(' ').any(|item| word.eq_ignore_ascii_case(item)))
+        };
+        let clause = captures.get(2).is_some()
+            && (again.starts_with(char::is_uppercase)
+                && !["I ", "I'", "I’"]
+                    .iter()
+                    .any(|start| again.starts_with(start))
+                || listed(CLAUSE_OPENERS, 1)
+                || listed(QUESTION_WORDS, 4));
+        if name || clause || crate::restarts::legitimate_double(first_word.as_str()) {
             continue;
         }
         output.push_str(&text[end..offsets[repetition.start()]]);
@@ -710,7 +744,9 @@ pub fn process_with_confidence(
             })?;
         }
         if values.remove_repetitions {
-            text = remove_repetitions(&text)?;
+            let spaced = HORIZONTAL_SPACES.replace_all(&text, " ");
+            text = remove_repetitions(&CUT_OFF.try_replacen(&spaced, 0, "$1")?, &REPEATED)?;
+            text = remove_repetitions(&text, &REPEATED_PHRASE)?;
         }
         let text = format!(
             "{}{text}{}",

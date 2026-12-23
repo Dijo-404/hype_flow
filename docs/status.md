@@ -336,7 +336,8 @@ levels that out: after 124 public clips in one process the peak was 863 MiB, and
 848 MiB before. With 76 MiB for the app and 12 MiB for its helpers, the whole app
 peaks at 907 to 951 MiB, which is 0.89 to 0.93 GiB or 0.95 to 1.00 GB. With 30 s
 pieces the worker peaked at 902 to 905 MiB and the whole app at about 993 MiB
-(0.97 GiB, 1.04 GB).
+(0.97 GiB, 1.04 GB). The punctuation model below came later and adds about
+10 MiB.
 
 The service limits of `tools/install.sh`, `MemoryHigh=1G` and `MemoryMax=1200M`,
 also count the disk cache. This encoder keeps about 620 MiB of weights in the
@@ -358,6 +359,71 @@ was ready for a 3 s dictation sent as soon as the speech model was, in 19 of 19
 runs, against 22 of 35 when it loaded afterwards. Until it is ready, text is left
 unchanged. The check uses no CPU after its reply. An idle computer has not been
 measured.
+
+## Full stops between pieces
+
+A dictation is recognized in pieces, and the recognizer often leaves out the full
+stop at the end of a piece: in saved public speech it was missing at 32% of the
+sentence ends that fell between two pieces, against 13% inside a piece. The worker
+now asks a small punctuation model about such a join, only when the earlier piece
+ends without a mark and the next one starts with a capital that is not “I” or a
+word such as “and” or “which”. It adds “.” or “?” before number formatting, the
+grammar check and capitals run, so they treat it like the recognizer's own mark.
+
+Old and new builds decoded the same clips with the same settings. These errors are
+counted before cleanup. Many references of the 152 clips have no punctuation:
+
+| Set                                  | Words  | Stops added | Formatted errors | Whisper errors |
+| ------------------------------------ | ------ | ----------- | ---------------- | -------------- |
+| 117 long readings, held out          | 12,748 | 50          | 1,143 to 1,084   | 204 to 204     |
+| 152 public clips                     | 5,366  | 9           | 1,193 to 1,194   | 318 to 318     |
+| 682 short, noisy and very soft clips | 12,304 | 0           | 3,334 to 3,334   | 1,139 to 1,139 |
+
+Of the 59 stops, 44 are sentence ends in the reference or the book, 4 stand where
+the book has a semicolon or a dash, 1 where it has a comma, and 10 could not be
+checked; 7 of those 10 read as right. In the readings, 38 of about 134 missing stops
+came back. A stop missing inside a piece or at the end of a dictation stays missing.
+A wrong stop also splits the sentence for the grammar check: in two clips the added
+stop led to “it were better” becoming “it was better” and “I never seen” becoming
+“I never saw”. The rule was measured with Unified only.
+
+The model adds 9 to 10 MiB to the worker: over 8 runs each, in turn, the peak was 836
+to 863 MiB with it and 832 to 849 MiB without. Added to the numbers above, the whole
+app peaks at up to about 1.02 GB; that sum was not measured. A run takes 10 ms of processor time at the median and 15 ms at most. On a
+computer at several times its CPU capacity that was 27 ms at the median and 146 ms
+at p95. Most runs happen while you still speak. A dictation that follows one without
+a final mark can pay for one run that is then ignored.
+
+## Repeated phrases and cut-off words
+
+`remove_repetitions` also removes a repeated phrase of two to four small words that
+cannot end there, such as “it will it will be” or “in the in the”, and a cut-off
+start before the whole word, such as “th the” or “to l lose”. A comma or full stop
+between the copies keeps both. In 94 million words of correct English with their
+punctuation, every phrase it removed was a real duplicate. It changed 10 of the 834
+public clips, all rightly; they are 7 different passages.
+
+When the recognizer leaves out a full stop, two sentences can meet and look like a
+stutter: “the only shoes I have I have to clean them” loses “I have”. The phrase stays
+when its second copy starts with a capital other than “I”, or when a word such as
+“what” or “how” stands within four words before it. With the full stop between every
+two sentences removed, words were lost at 7 of 428,589 joins in TED talks, or 36 when
+the second sentence also lost its capital. In film subtitles it was 405 of 3,000,000,
+or 761; many of those are a speaker who repeats himself. In a simulation on marked
+telephone speech the rule removed 2,098 stutters and 54 phrases not marked as one.
+
+A single cut-off letter is removed only after a small word such as “the”, “to” or
+“but”, so “the value of m must be positive” and “vitamin b boosts” stay.
+
+Public references spell stutters out, so the measured strict errors rose from 1,862
+to 1,874 in 17,670 words, 11 of them from these removals. Against references with
+their own stutters removed, Whisper errors on all changed clips fell from 67 to 62.
+
+## Missing small words
+
+Nothing was changed. A small word missing from otherwise correct text occurs about
+once in 300 words, and no tested setting or text model restored more words than it
+broke. `blank_penalty` from 0.2 to 1.0 traded dropped words for invented ones.
 
 ## Follow-through against both plans
 
