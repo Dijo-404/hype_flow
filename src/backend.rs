@@ -163,6 +163,10 @@ impl Transcription {
     }
 }
 
+fn decode_work(bytes: usize) -> f64 {
+    1.5 + bytes as f64 / (RATE * 2) as f64
+}
+
 fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> {
     let text = response
         .get("text")
@@ -397,6 +401,7 @@ pub struct Engine {
     worker: Mutex<Option<Worker>>,
     // Even epochs allow I/O. Incrementing twice across stop/prepare keeps old I/O cancelled.
     epoch: AtomicU64,
+    pace: AtomicU64,
 }
 
 impl Engine {
@@ -407,6 +412,7 @@ impl Engine {
             runtime,
             worker: Mutex::new(None),
             epoch: AtomicU64::new(0),
+            pace: AtomicU64::new(0),
         }
     }
 
@@ -481,6 +487,17 @@ impl Engine {
         *worker = None;
         *worker = Some(self.start(epoch, external_cancelled)?);
         Ok(())
+    }
+
+    pub(crate) fn revive(&self, epoch: u64, cancelled: &impl Fn() -> bool) -> Result<()> {
+        if self.worker.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        self.ensure_scoped(epoch, cancelled)
+    }
+
+    pub(crate) fn expected_decode(&self, bytes: usize) -> f64 {
+        f64::from_bits(self.pace.load(Ordering::Relaxed)) * decode_work(bytes)
     }
 
     fn start(&self, epoch: u64, external_cancelled: &impl Fn() -> bool) -> Result<Worker> {
@@ -666,6 +683,7 @@ impl Engine {
             });
         }
         let audio_seconds = pcm.len() as f64 / (RATE * 2) as f64;
+        let work = decode_work(pcm.len());
         let (pcm, source_offset) = if self.normalizes_ctc_preroll() {
             ctc_preroll(pcm)
         } else {
@@ -682,6 +700,7 @@ impl Engine {
             if active.edits_pending {
                 active.edits(Instant::now() + DECODE_TIMEOUT, &cancelled)?;
             }
+            let started = Instant::now();
             let mut transcript = Transcription::default();
             let mut audio_offset = source_offset as f64 / (RATE * 2) as f64;
             for segment in split_at_pauses_with_limit(&pcm, self.config.max_piece_seconds as usize)
@@ -707,6 +726,8 @@ impl Engine {
                 transcript.append(decoded, segment_offset);
             }
             transcript.audio_seconds = audio_seconds;
+            let pace = started.elapsed().as_secs_f64() / work;
+            self.pace.store(pace.to_bits(), Ordering::Relaxed);
             ensure!(!cancelled(), "Speech inference cancelled");
             Ok(transcript)
         })();
@@ -730,31 +751,36 @@ impl Engine {
         values: &Config,
         external_cancelled: &impl Fn() -> bool,
     ) -> String {
+        let Some(edits) = self.grammar_edits(&text, external_cancelled) else {
+            return text;
+        };
+        let learned = self.learned.iter().flat_map(|learned| learned.active());
+        let learned = learned.map(|term| term.word).collect();
+        grammar::apply(&text, edits, values, learned).unwrap_or(text)
+    }
+
+    pub(crate) fn grammar_edits(
+        &self,
+        text: &str,
+        external_cancelled: &impl Fn() -> bool,
+    ) -> Option<Value> {
         let mut worker = self.worker.lock().unwrap();
-        let Some(active) = worker.as_mut().filter(|active| {
+        let active = worker.as_mut().filter(|active| {
             active.grammar
                 && text.len() <= GRAMMAR_LIMIT
                 && text.split_whitespace().nth(2).is_some()
-        }) else {
-            return text;
-        };
+        })?;
         let epoch = active.epoch;
         let cancelled = || self.cancelled(epoch) || external_cancelled();
         let deadline = Instant::now() + GRAMMAR_TIMEOUT;
-        match active.propose_edits(&text, deadline, &cancelled) {
-            Ok(edits) => {
-                let learned = self.learned.iter().flat_map(|learned| learned.active());
-                let learned = learned.map(|term| term.word).collect();
-                grammar::apply(&text, edits, values, learned).unwrap_or(text)
-            }
-            Err(_) => {
-                let late = cancelled() || Instant::now() >= deadline;
-                if !(active.edits_pending && late) {
-                    *worker = None;
-                }
-                text
+        let edits = active.propose_edits(text, deadline, &cancelled).ok();
+        if edits.is_none() {
+            let late = cancelled() || Instant::now() >= deadline;
+            if !(active.edits_pending && late) {
+                *worker = None;
             }
         }
+        edits
     }
 
     pub fn peak_worker_rss_kib(&self) -> Option<u64> {

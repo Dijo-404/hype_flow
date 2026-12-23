@@ -20,7 +20,7 @@ mod bindings;
 mod grammar;
 
 use bindings::*;
-use grammar::Grammar;
+use grammar::{Grammar, Known};
 
 const SAMPLE_RATE: i32 = 16_000;
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * 300;
@@ -697,13 +697,27 @@ fn audible_speech(audio: &[f32]) -> bool {
 }
 
 fn normalize_gain(audio: &mut [f32]) -> f32 {
-    let peak = audio.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
+    let mut peaks: Vec<f32> = audio
+        .chunks(1600)
+        .map(|block| block.iter().fold(0.0_f32, |peak, s| peak.max(s.abs())))
+        .collect();
+    peaks.sort_by(f32::total_cmp);
+    let Some(&peak) = peaks.last() else {
+        return 1.0;
+    };
     if peak < 0.0001 {
         return 1.0;
     }
-    let gain = (std::f32::consts::FRAC_1_SQRT_2 / peak).clamp(1.0, MAX_GAIN);
+    let target = std::f32::consts::FRAC_1_SQRT_2;
+    let at = |percent: usize| peaks[(peaks.len() - 1) * percent / 100];
+    let quiet = at(95) * MAX_GAIN <= target && at(80) >= 2.5 * at(20).max(0.0001);
+    let gain = if quiet {
+        MAX_GAIN
+    } else {
+        (target / peak).clamp(1.0, MAX_GAIN)
+    };
     for sample in audio {
-        *sample *= gain;
+        *sample = (*sample * gain).clamp(-1.0, 1.0);
     }
     gain
 }
@@ -780,11 +794,6 @@ fn run(options: &Options, input: &mut impl Read, output: &mut impl Write) -> Res
     let api = unsafe { SherpaApi::new(&library) }
         .with_context(|| format!("load {}", library.display()))?;
     prefer_fast_cores(options.threads as usize);
-    let decoder = Decoder::new(&api, options)?;
-    if options.warmup {
-        decoder.decode(vec![0.0; SAMPLE_RATE as usize])?;
-    }
-    send_result(output, b"{\"ready\":true}").context("write readiness")?;
     let grammar = OnceLock::new();
     thread::scope(|scope| {
         if let Some(directory) = &options.grammar {
@@ -796,6 +805,11 @@ fn run(options: &Options, input: &mut impl Read, output: &mut impl Write) -> Res
                 return_free_memory();
             });
         }
+        let decoder = Decoder::new(&api, options)?;
+        if options.warmup {
+            decoder.decode(vec![0.0; SAMPLE_RATE as usize])?;
+        }
+        send_result(output, b"{\"ready\":true}").context("write readiness")?;
         serve(&decoder, &grammar, input, output)
     })
 }
@@ -806,6 +820,7 @@ fn serve(
     input: &mut impl Read,
     output: &mut impl Write,
 ) -> Result<ExitCode> {
+    let mut known = Known::new();
     loop {
         match read_count(input) {
             Ok(None) => return Ok(ExitCode::SUCCESS),
@@ -818,7 +833,7 @@ fn serve(
                 let edits = grammar
                     .get()
                     .context("not ready")
-                    .and_then(|grammar| grammar.propose(str::from_utf8(&text)?))
+                    .and_then(|grammar| grammar.propose(str::from_utf8(&text)?, &mut known))
                     .inspect_err(|error| eprintln!("grammar model: {error:#}"))
                     .unwrap_or_default();
                 let response = serde_json::json!({ "edits": edits });
@@ -933,6 +948,25 @@ mod tests {
                 pieces.iter().map(|piece| piece.len()).sum::<usize>(),
                 audio.len()
             );
+        }
+    }
+    #[test]
+    fn a_click_does_not_block_the_boost_of_a_quiet_voice() {
+        let recording = |voice: f32, voiced: usize| -> Vec<f32> {
+            let mut audio = vec![0.001; 80_000];
+            audio[..voiced].fill(voice);
+            audio[70_000..70_160].fill(0.6);
+            audio
+        };
+        let mut soft = recording(0.01, 48_000);
+        assert_eq!(normalize_gain(&mut soft), MAX_GAIN);
+        assert_eq!(soft[70_000], 1.0);
+        for mut other in [
+            recording(0.3, 48_000),
+            recording(0.3, 1_600),
+            recording(0.001, 0),
+        ] {
+            assert!(normalize_gain(&mut other) < 1.2);
         }
     }
     #[test]

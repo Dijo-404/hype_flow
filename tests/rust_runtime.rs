@@ -1,5 +1,5 @@
 use hype_flow::audio::{Recorder, transcribe_eager};
-use hype_flow::backend::{Engine, MAX_SECONDS, RATE, read_wav, wav_bytes};
+use hype_flow::backend::{Engine, MAX_SECONDS, RATE, Transcription, read_wav, wav_bytes};
 use hype_flow::config::Config;
 use hype_flow::learned::Learned;
 use hype_flow::process::run_command;
@@ -183,6 +183,20 @@ fn fake_engine(script: &str) -> (TempDir, Engine) {
     (temp, engine)
 }
 
+fn install_grammar(temp: &TempDir) {
+    let grammar = temp.path().join("gector-bert-en-int8");
+    fs::create_dir(&grammar).unwrap();
+    for file in [
+        "NOTICE",
+        "config.json",
+        "vocab.txt",
+        "verb-form-vocab.txt",
+        "model.int8.onnx",
+    ] {
+        fs::write(grammar.join(file), "fixture").unwrap();
+    }
+}
+
 const WORKER_SETUP: &str = r#"
 import json, os, pathlib, socket, struct, sys, time
 root = pathlib.Path(sys.argv[1]).parent
@@ -325,11 +339,11 @@ args = sys.argv[3:]
 provider = args.index('--provider')
 assert args[provider + 1] == f"cpu:{root / 'model/setup-session.cfg'}"
 del args[provider:provider + 2]
-assert args[:12] == ['--warmup', '--normalize-gain', '--blank-penalty', '0', '--max-active-paths', '4', '--vad-threshold', '0.3', '--vad-min-silence', '0.45', '--max-piece-seconds', '15']
-assert args[12] == '--hotwords'
-hotwords = pathlib.Path(args[13])
+assert args[:13] == ['--warmup', '--normalize-gain', '--soft-speech-retry', '--blank-penalty', '0', '--max-active-paths', '4', '--vad-threshold', '0.3', '--vad-min-silence', '0.45', '--max-piece-seconds', '15']
+assert args[13] == '--hotwords'
+hotwords = pathlib.Path(args[14])
 assert hotwords.stat().st_mode & 0o777 == 0o600
-assert args[14:] == ['1.8', '--vad', str(root / 'silero_vad.onnx'),
+assert args[15:] == ['1.8', '--vad', str(root / 'silero_vad.onnx'),
                         '--denoise', str(root / 'gtcrn_simple.onnx')]
 event(str(hotwords))
 event(hotwords.read_text())
@@ -411,17 +425,7 @@ while head := sys.stdin.buffer.read(4):
     engine.stop();
     engine.prepare();
 
-    let grammar = temp.path().join("gector-bert-en-int8");
-    fs::create_dir(&grammar).unwrap();
-    for file in [
-        "NOTICE",
-        "config.json",
-        "vocab.txt",
-        "verb-form-vocab.txt",
-        "model.int8.onnx",
-    ] {
-        fs::write(grammar.join(file), "fixture").unwrap();
-    }
+    install_grammar(&temp);
     engine.ensure().unwrap();
     assert_eq!(fix("He go to school."), "He goes to school.");
     assert_eq!(fix("He go"), "He go");
@@ -809,7 +813,7 @@ while (payload := read_pcm()) is not None:
     engine.ensure().unwrap();
     let loud = [0, 64].repeat(6 * RATE);
     let (transcript, skipped) =
-        transcribe_eager(&engine, &[loud.clone(), loud].concat(), 5).unwrap();
+        transcribe_eager(&engine, &[loud.clone(), loud].concat(), 5, |_| None).unwrap();
     assert_eq!(
         (transcript.text.as_str(), skipped),
         ("piece piece piece", false)
@@ -817,11 +821,185 @@ while (payload := read_pcm()) is not None:
     let sizes: Vec<_> = (0..3).map(|_| event(&events)).collect();
     assert_eq!(sizes, ["160000", "160000", "64000"]);
 
-    let paused = [[0, 64].repeat(6 * RATE), vec![0; 2 * RATE]].concat();
-    let (transcript, skipped) = transcribe_eager(&engine, &paused, 15).unwrap();
+    let paused = [[0, 64].repeat(9 * RATE), vec![0; 2 * RATE]].concat();
+    let (transcript, skipped) = transcribe_eager(&engine, &paused, 15, |_| None).unwrap();
     assert_eq!((transcript.text.as_str(), skipped), ("piece", true));
-    assert_eq!(event(&events), (63 * RATE / 5).to_string());
-    assert_eq!(transcript.audio_seconds, 6.3);
+    assert_eq!(event(&events), (93 * RATE / 5).to_string());
+    assert_eq!(transcript.audio_seconds, 9.3);
+}
+
+#[test]
+fn a_trial_at_a_pause_is_used_unless_speech_follows_it() {
+    let script = format!(
+        "{WORKER_SETUP}\n{}",
+        r#"
+send({'ready': True})
+while (payload := read_pcm()) is not None:
+    event(str(len(payload) // 320))
+    send({'text': str(len(payload) // 320)})
+"#
+    );
+    let (temp, engine) = fake_engine(&script);
+    let events = events(&temp);
+    events.set_nonblocking(true).unwrap();
+    engine.ensure().unwrap();
+    let check = |parts: &[(u8, usize)], decoded: &[&str], text: &str| {
+        let part = |(level, time): &(u8, usize)| [0, *level].repeat(time * RATE / 100);
+        let audio: Vec<u8> = parts.iter().flat_map(part).collect();
+        let (transcript, _) = transcribe_eager(&engine, &audio, 15, |_| None).unwrap();
+        assert_eq!(transcript.text, text);
+        for size in decoded {
+            assert_eq!(event(&events), *size);
+        }
+        assert!(events.recv(&mut [0]).is_err());
+    };
+    check(&[(64, 300), (0, 100)], &["330"], "330");
+    check(&[(64, 300), (0, 50), (64, 5)], &["330"], "330");
+    let soft = [(64, 300), (0, 50), (4, 20), (0, 10), (0, 30)];
+    check(&soft[..4], &["330", "380"], "380");
+    check(&soft, &["330", "385"], "385");
+    let fading = [(64, 300), (6, 30), (0, 50), (5, 20), (0, 30)];
+    check(&fading, &["330", "430"], "430");
+    let resumed = [(64, 200), (0, 50), (64, 700), (0, 70)];
+    check(&resumed, &["230", "980"], "980");
+    let one = [(64, 580), (0, 200), (64, 200), (0, 50)];
+    check(&one, &["610", "1010"], "1010");
+    let two = [(64, 880), (0, 200), (64, 200), (0, 50)];
+    check(&two, &["910", "400"], "910 400");
+}
+
+#[test]
+fn sentences_are_checked_one_at_a_time_before_the_final_text() {
+    let script = format!(
+        "{WORKER_SETUP}\n{}",
+        r#"
+send({'ready': True})
+while head := sys.stdin.buffer.read(4):
+    size, = struct.unpack('<I', head)
+    if size < 1 << 31:
+        sys.stdin.buffer.read(size * 2)
+        send({'text': 'He go home now. She stays. They go to school'})
+        continue
+    event(sys.stdin.buffer.read(size - (1 << 31)).decode())
+    send({'edits': []})
+"#
+    );
+    let (temp, mut config) = fake_config(&script);
+    config.fix_grammar = true;
+    install_grammar(&temp);
+    let engine = Engine::new(config, temp.path().to_owned());
+    let events = events(&temp);
+    engine.ensure().unwrap();
+    let audio = [[0, 64].repeat(3 * RATE), vec![0; RATE]].concat();
+    let clean = |heard: &Transcription| Some(heard.text.clone());
+    transcribe_eager(&engine, &audio, 15, clean).unwrap();
+    assert_eq!(event(&events), "He go home now.");
+    assert_eq!(event(&events), "He go home now. She stays.");
+    assert_eq!(
+        event(&events),
+        "He go home now. She stays. They go to school"
+    );
+    events.set_nonblocking(true).unwrap();
+    assert!(events.recv(&mut [0]).is_err());
+}
+
+#[test]
+fn live_trials_survive_stop_cancel_and_a_crash() {
+    let name = "live_trials_survive_stop_cancel_and_a_crash";
+    let Some(root) = std::env::var_os("HYPE_TRIAL_FIXTURE").map(std::path::PathBuf::from) else {
+        let temp = TempDir::new().unwrap();
+        executable(
+            &temp.path().join("pw-record"),
+            r#"#!/usr/bin/python3
+import os, pathlib, sys, time
+root = pathlib.Path(__file__).parent
+while not (root / 'ready').exists():
+    time.sleep(.01)
+seconds = 5.5 if 'piece' in sys.argv else 3
+os.write(1, b'\x00\x40' * int(16000 * seconds))
+os.write(1, bytes(32000 // 2 if seconds == 3 else 32000 * 2))
+time.sleep(30)
+"#,
+        );
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("HYPE_TRIAL_FIXTURE", temp.path())
+            .env("PATH", temp.path())
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{error}");
+        return;
+    };
+    let script = format!(
+        "{WORKER_SETUP}\n{}",
+        r#"
+shared = pathlib.Path(os.environ['HYPE_TRIAL_FIXTURE'])
+event('started')
+send({'ready': True})
+(shared / 'ready').write_text('yes')
+while (payload := read_pcm()) is not None:
+    event(str(len(payload) // 320))
+    if (shared / 'crash').exists():
+        (shared / 'crash').unlink()
+        sys.exit(1)
+    while (shared / 'hold').exists():
+        time.sleep(.01)
+    send({'text': str(len(payload) // 320)})
+"#
+    );
+    let (temp, engine) = fake_engine(&script);
+    let engine = Arc::new(engine);
+    let events = events(&temp);
+    let start = |target: &str, seconds: f64| {
+        let (tx, rx) = mpsc::channel();
+        let frame = move |_, duration| tx.send(duration).unwrap_or_default();
+        let engine = engine.clone();
+        let recorder =
+            Recorder::start_eager(target, false, frame, || {}, engine, 5, None, |_| None).unwrap();
+        while rx.recv_timeout(Duration::from_secs(5)).unwrap() < seconds {}
+        recorder
+    };
+    let hold = root.join("hold");
+    let release = || {
+        thread::sleep(Duration::from_millis(200));
+        fs::remove_file(&hold).unwrap();
+    };
+    let decode = |tail: &[u8]| engine.transcribe_detailed(tail);
+
+    fs::write(&hold, "").unwrap();
+    let recorder = start("trial", 3.5);
+    assert_eq!([event(&events), event(&events)], ["started", "330"]);
+    let (tail, committed, _) = thread::scope(|scope| {
+        scope.spawn(release);
+        recorder.stop_eager(|| {}).unwrap()
+    });
+    let (transcript, _) = committed
+        .finish(&tail, |_| panic!("decoded again"))
+        .unwrap();
+    assert_eq!(transcript.text, "330");
+
+    fs::write(&hold, "").unwrap();
+    let recorder = start("trial", 3.5);
+    assert_eq!(event(&events), "330");
+    recorder.cancel_eager();
+    drop(recorder);
+    release();
+    engine.ensure().unwrap();
+
+    fs::write(root.join("crash"), "").unwrap();
+    let recorder = start("trial", 3.5);
+    assert_eq!([event(&events), event(&events)], ["330", "started"]);
+    let (tail, committed, _) = recorder.stop_eager(|| {}).unwrap();
+    assert_eq!(committed.finish(&tail, decode).unwrap().0.text, "350");
+    assert_eq!(event(&events), "350");
+
+    fs::write(&hold, "").unwrap();
+    let recorder = start("piece", 7.5);
+    release();
+    let (tail, committed, _) = recorder.stop_eager(|| {}).unwrap();
+    assert_eq!(committed.finish(&tail, decode).unwrap().0.text, "500 250");
+    assert_eq!([event(&events), event(&events)], ["500", "250"]);
 }
 
 #[test]
@@ -886,6 +1064,7 @@ while (payload := read_pcm()) is not None:
         engine.clone(),
         5,
         Some(&spool),
+        |_| None,
     )
     .unwrap();
     wait_for_file(&Path::new(&capture_root).join("captured"));
@@ -923,8 +1102,9 @@ else:
     );
     let (blocked_root, blocked) = fake_engine(&script);
     let blocked = Arc::new(blocked);
+    let engine = blocked.clone();
     let recorder =
-        Recorder::start_eager("long", false, |_, _| {}, || {}, blocked.clone(), 5, None).unwrap();
+        Recorder::start_eager("long", false, |_, _| {}, || {}, engine, 5, None, |_| None).unwrap();
     wait_for_file(&blocked_root.path().join("blocked"));
     let began = Instant::now();
     recorder.cancel_eager();

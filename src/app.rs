@@ -133,6 +133,15 @@ fn worker_changed(old: &Config, new: &Config) -> bool {
         || old.fix_grammar != new.fix_grammar
 }
 
+fn clean(
+    heard: &crate::backend::Transcription,
+    values: &Config,
+    learned: &Learned,
+) -> Result<String> {
+    let rules = learned.rules(values)?;
+    cleanup::process_with_confidence(&heard.text, values, &heard.words, &rules)
+}
+
 fn finish_recognition(
     transcript: crate::backend::Transcription,
     values: &Config,
@@ -144,12 +153,7 @@ fn finish_recognition(
     if transcript.text.is_empty() {
         return Ok((String::new(), String::new(), None));
     }
-    let cleaned = cleanup::process_with_confidence(
-        &transcript.text,
-        values,
-        &transcript.words,
-        &learned.rules(values)?,
-    )?;
+    let cleaned = clean(&transcript, values, learned)?;
     let cleaned = engine.fix_grammar(cleaned, values, &cancelled);
     let (text, note) = hook::run_hook(&cleaned, cancelled);
     Ok((transcript.text, text, note))
@@ -451,6 +455,7 @@ impl AppState {
         let values = self.values.clone();
         let learned = self.learned.clone();
         self.workers.push(thread::spawn(move || {
+            let ahead = (values.clone(), learned.clone());
             let frames = tx.clone();
             let ends = tx.clone();
             let spool = if recover_audio {
@@ -471,6 +476,11 @@ impl AppState {
                     engine,
                     maximum_seconds,
                     spool.as_deref(),
+                    move |heard| {
+                        let (values, learned) = &ahead;
+                        let cleaned = values.fix_grammar.then(|| clean(heard, values, learned));
+                        cleaned?.ok()
+                    },
                 )
                 .map(|recorder| {
                     let target = output::focused_window();
@@ -1294,6 +1304,46 @@ mod finish_tests {
     }
 
     #[test]
+    fn only_the_final_text_reaches_the_hook() {
+        let Some(root) = std::env::var_os("HYPE_HOOK_FIXTURE").map(PathBuf::from) else {
+            let temp = tempfile::tempdir().unwrap();
+            let folder = temp.path().join("hype-flow");
+            fs::create_dir(&folder).unwrap();
+            let mut hook = OpenOptions::new();
+            let hook = hook.write(true).create_new(true).mode(0o700);
+            let mut hook = hook.open(folder.join("transcript-hook")).unwrap();
+            hook.write_all(b"#!/bin/sh\ncat >> \"$HYPE_HOOK_FIXTURE/ran\"\n")
+                .unwrap();
+            drop(hook);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "app::finish_tests::only_the_final_text_reaches_the_hook",
+                ])
+                .env("HYPE_HOOK_FIXTURE", temp.path())
+                .env("XDG_CONFIG_HOME", temp.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(fs::read(temp.path().join("ran")).unwrap(), b"final words");
+            return;
+        };
+        let values = Config::default();
+        let transcript = crate::backend::Transcription {
+            text: "final words".into(),
+            ..Default::default()
+        };
+        let learned = Learned::load("/nonexistent/learned.json".into());
+        let engine = Engine::new(values.clone(), PathBuf::new());
+        assert_eq!(
+            clean(&transcript, &values, &learned).unwrap(),
+            "final words"
+        );
+        assert!(!root.join("ran").exists());
+        finish_recognition(transcript, &values, &learned, &engine, || false).unwrap();
+    }
+
+    #[test]
     fn only_settings_the_worker_reads_restart_it() {
         let old = Config {
             vocabulary_boosting: false,
@@ -1320,7 +1370,7 @@ mod finish_tests {
                 ..boosted.clone()
             },
             Config {
-                fix_grammar: true,
+                fix_grammar: !boosted.fix_grammar,
                 ..boosted.clone()
             },
         ] {

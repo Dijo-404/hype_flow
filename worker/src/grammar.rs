@@ -18,6 +18,9 @@ const TIME_LIMIT: Duration = Duration::from_millis(150);
 const FLOAT: i32 = 1;
 const INT64: i32 = 7;
 
+type Edit = (usize, usize, String, String, f32);
+pub type Known = HashMap<String, Vec<Edit>>;
+
 type Handle = *mut c_void;
 type Release = unsafe extern "C" fn(Handle);
 
@@ -182,37 +185,26 @@ impl Grammar {
                     verbs: directory.join("verb-form-vocab.txt"),
                 },
             };
-            grammar.propose("This is ready.")?;
+            grammar.propose("This is ready.", &mut Known::new())?;
             Ok(grammar)
         }
     }
 
-    pub fn propose(&self, text: &str) -> Result<Vec<serde_json::Value>> {
+    pub fn propose(&self, text: &str, known: &mut Known) -> Result<Vec<Edit>> {
         let started = Instant::now();
-        let mut edits = Vec::new();
         let mut verbs = None;
         let mut checked = 0;
-        for sentence in sentences(text) {
-            if sentence
-                .iter()
-                .filter(|word| starts_word(&text[word.start..]))
-                .count()
-                < 3
-            {
-                continue;
-            }
-            let (tokens, starts) = self.tables.tokens(text, &sentence);
-            if tokens.len() > MAX_TOKENS {
-                continue;
-            }
-            if out_of_time(started.elapsed(), checked, tokens.len()) {
-                break;
+        check_new(text, known, |sentence, words| {
+            let (tokens, starts) = self.tables.tokens(sentence, words);
+            if tokens.len() > MAX_TOKENS || out_of_time(started.elapsed(), checked, tokens.len()) {
+                return Ok(None);
             }
             checked += tokens.len();
             let tags = self.tags(tokens, &starts)?;
-            edits.extend(self.tables.edits(text, &sentence, tags, &mut verbs)?);
-        }
-        Ok(edits)
+            self.tables
+                .edits(sentence, words, tags, &mut verbs)
+                .map(Some)
+        })
     }
 
     fn tags(&self, mut tokens: Vec<i64>, starts: &[usize]) -> Result<Vec<(&str, f32)>> {
@@ -286,7 +278,7 @@ impl Tables {
         words: &[Range<usize>],
         tags: Vec<(&str, f32)>,
         verbs: &mut Option<String>,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<Vec<Edit>> {
         let mut edits = Vec::new();
         let mut before = "";
         for (word, (label, confidence)) in words.iter().zip(tags) {
@@ -297,10 +289,8 @@ impl Tables {
                 && let Some(new) = self.replacement(old, label, verbs)?
                 && new != old
             {
-                let mut edit = |new, label| {
-                    edits.push(serde_json::json!([
-                        word.start, word.end, new, label, confidence
-                    ]));
+                let mut edit = |new, label: &str| {
+                    edits.push((word.start, word.end, new, label.to_owned(), confidence));
                 };
                 edit(new, label);
                 if label == "$TRANSFORM_VERB_VB_VBZ"
@@ -367,6 +357,42 @@ impl Tables {
                 Some(line.strip_suffix(change)?.strip_suffix(':')?.to_owned())
             }))
     }
+}
+
+fn check_new(
+    text: &str,
+    known: &mut Known,
+    mut check: impl FnMut(&str, &[Range<usize>]) -> Result<Option<Vec<Edit>>>,
+) -> Result<Vec<Edit>> {
+    let mut edits = Vec::new();
+    let mut kept = Known::new();
+    for mut words in sentences(text) {
+        let spoken = words
+            .iter()
+            .filter(|word| starts_word(&text[word.start..]))
+            .count();
+        if spoken < 3 {
+            continue;
+        }
+        let start = words[0].start;
+        let sentence = &text[start..words[words.len() - 1].end];
+        for word in &mut words {
+            *word = word.start - start..word.end - start;
+        }
+        let found = match known.get(sentence) {
+            Some(found) => found.clone(),
+            None => match check(sentence, &words)? {
+                Some(found) => found,
+                None => continue,
+            },
+        };
+        for (from, to, new, label, confidence) in found.clone() {
+            edits.push((from + start, to + start, new, label, confidence));
+        }
+        kept.insert(sentence.to_owned(), found);
+    }
+    *known = kept;
+    Ok(edits)
 }
 
 fn out_of_time(spent: Duration, checked: usize, next: usize) -> bool {
@@ -474,7 +500,7 @@ mod tests {
             let edits = tables
                 .edits(text, &words(text), tags.into(), &mut None)
                 .unwrap();
-            serde_json::Value::from(edits).to_string()
+            serde_json::json!(edits).to_string()
         };
         assert_eq!(
             edits([("$KEEP", 1.0), (verb, 0.5), ("$TRANSFORM_SUF_ve_s", 0.75)]),
@@ -493,6 +519,34 @@ mod tests {
         drop(verbs);
         let past = tables.verb("go", "VB_VBD", &mut read).unwrap();
         assert_eq!(past.as_deref(), Some("went"));
+    }
+
+    #[test]
+    fn known_sentences_give_the_edits_of_a_full_check_without_running_again() {
+        let mut runs = Vec::new();
+        let mut check = |text: &str, known: &mut Known| {
+            runs.clear();
+            let edits = check_new(text, known, |sentence, words| {
+                runs.push(sentence.to_owned());
+                let goes = words
+                    .iter()
+                    .filter(|word| sentence[(*word).clone()] == *"go");
+                let goes =
+                    goes.map(|word| (word.start, word.end, "goes".into(), String::new(), 1.0));
+                Ok((!sentence.contains("late")).then(|| goes.collect()))
+            });
+            (edits.unwrap(), runs.len())
+        };
+        let text = "He go home. No.  She go there and it go. He go home.";
+        let mut known = Known::new();
+        let (full, _) = check(text, &mut Known::new());
+        let places: Vec<_> = full.iter().map(|edit| (edit.0, edit.1)).collect();
+        assert_eq!(places, [(3, 5), (21, 23), (37, 39), (44, 46)]);
+        assert_eq!(check("He go home. No.  She go", &mut known).1, 1);
+        assert_eq!(check(text, &mut known), (full.clone(), 1));
+        assert_eq!(check(text, &mut known), (full, 0));
+        assert_eq!(check("It is late. He go home.", &mut known).0.len(), 1);
+        assert_eq!(known.keys().collect::<Vec<_>>(), ["He go home."]);
     }
 
     #[test]

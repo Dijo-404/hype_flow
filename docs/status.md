@@ -134,7 +134,7 @@ words. The [hotword sanity gate](eval-results/public/hotword-sanity.json) failed
 
 The full Unified run wrote digits in 43 clips and adjacent spoken number words
 in 54 clips. These counts are a proxy for formatting opportunities. In the
-sweep, opt-in number formatting lowered formatted WER from 25.77% to 25.21%
+sweep, number formatting lowered formatted WER from 25.77% to 25.21%
 while increasing Whisper WER from 7.77% to 8.09%.
 
 Low Memory and Unified each scored 7.77% WER on the 21 matched clips. Low
@@ -206,6 +206,25 @@ At −40 dBFS, WER fell from 10.49% to 6.36% and deletions from 162 to 69.
 [quiet baseline](eval-results/public/quiet/baseline.json),
 [quiet gain](eval-results/public/quiet/gain.json).
 
+A key click or cough no longer blocks that gain for a soft voice. On 168 test clips of
+soft speech with a click or cough mixed in, errors fell from 8.75% to 5.96% (paired
+difference 1.0 to 4.9 points). On 1,120 other clips they went from 10.60% to 10.58%.
+These are synthetic mixes. No denoiser that was tried lowered errors within the
+memory and time limits, so noise suppression stays off.
+
+While someone speaks, a pause ends a piece once 8 seconds are waiting, instead of 5.
+On 191 public clips with such pauses (10,377 words), Whisper errors fell from 415 to
+394 and errors that count punctuation and capitals from 1,666 to 1,607. Waiting for 11
+seconds gave 396 and 1,599. Over all 834 public clips of the live comparison, this build
+made 1,448 Whisper errors against 1,467 before.
+
+A pause of 0.3 seconds also starts an early decode of the words so far. It is used only
+if everything after it stays 20 dB below the voice and near the quietest moment of the
+piece, so a soft last phrase is decoded again. In a simulation with 301 clips, the mean
+wait after stopping went from 0.38 to 0.43 s when stopping 0.3 s after the last word,
+from 0.34 to 0.16 s at 0.7 s, and from 0.12 to 0.02 s at 1.2 s. In noise or with a very
+soft voice it is rarely used.
+
 The earlier CTC default is recorded below.
 
 Parakeet 110M CTC INT8 was the first-run default. On 1,400 matched public clips,
@@ -272,7 +291,7 @@ denoising setting enabled.
 
 ## Grammar fixes
 
-`fix_grammar` is off by default. It uses proofbird/gector-bert-en 2.5.0 with the
+`fix_grammar` is on by default. It uses proofbird/gector-bert-en 2.5.0 with the
 rules in `src/grammar.rs`. These results come from the speech worker's own edits:
 
 | Text                                        | Result                       |
@@ -309,13 +328,14 @@ becomes “than” only before words that finish a comparison, so “more then t
 stays. “You are write” also stays, because “write” is a common noun in software.
 
 It adds 101 to 114 MiB to the worker at its peak. With the rebuilt Unified encoder,
-the worker peaked at 824 to 870 MiB with the check on, in 13 runs of one 15 s piece
-that is all speech, and at 720 to 733 MiB without it. The peak comes when the
-first piece is decoded while the grammar model is still loading. With 76 MiB for
-the app and 12 MiB for its helpers, the whole app peaks at 912 to 958 MiB, which
-is 0.89 to 0.94 GiB or 0.96 to 1.005 GB, so it has no margin under 1.000 GB. With
-30 s pieces the worker peaked at 909 to 918 MiB and the whole app at about
-1,007 MiB (0.98 GiB, 1.06 GB).
+the worker peaked at 819 to 827 MiB with the check on, in 16 runs of 15 s pieces
+that are all speech, and at 720 to 733 MiB without it. It peaked at 824 to 870 MiB
+while the grammar model still loaded after the speech model. A longer session
+levels that out: after 124 public clips in one process the peak was 863 MiB, and
+848 MiB before. With 76 MiB for the app and 12 MiB for its helpers, the whole app
+peaks at 907 to 951 MiB, which is 0.89 to 0.93 GiB or 0.95 to 1.00 GB. With 30 s
+pieces the worker peaked at 902 to 905 MiB and the whole app at about 993 MiB
+(0.97 GiB, 1.04 GB).
 
 The service limits of `tools/install.sh`, `MemoryHigh=1G` and `MemoryMax=1200M`,
 also count the disk cache. This encoder keeps about 620 MiB of weights in the
@@ -323,15 +343,18 @@ worker's own memory, so its 623 MiB weights file must not stay in the cache of
 the same service. The worker drops the file from the cache while it loads. In a
 test scope with these limits, five interleaved runs each, loading again after an
 unload took 3.4 to 4.9 s, against 5.7 to 9.7 s and about 330 MiB of swap before
-that change; without limits it took 3.2 to 4.4 s. All of it comes from a busy
-computer.
+that change. Naming the dimensions in the encoder graph and loading the grammar
+model in parallel then cut it from 2.3 to 3.1 s to 1.6 to 2.1 s, again in five
+interleaved runs each. All of it comes from a busy computer.
 
 The timings come from the 4-bit encoder that this one replaced: on a computer at
 several times its CPU capacity, the check took 24 ms at the median, 55 ms at p95
 and 77 ms at most, the same as the previous model. It does not start a sentence
 that it expects to finish later than about 100 ms after the check began, and it
-keeps the fixes found by then. The grammar model loads in the background, so it
-does not hold back the first dictation; until it is ready, text is left
+keeps the fixes found by then. The grammar model loads beside the speech model.
+That makes the speech model ready 0.1 to 0.5 s later at the median, but the check
+was ready for a 3 s dictation sent as soon as the speech model was, in 19 of 19
+runs, against 22 of 35 when it loaded afterwards. Until it is ready, text is left
 unchanged. The check uses no CPU after its reply. An idle computer has not been
 measured.
 
@@ -342,8 +365,8 @@ measured.
 | Step 0, A8     | 9         | Prepared 1,400 public clips, 200 per set, with pinned revision and fixed seed. Added speed, MP3 and Opus transforms, per-set macro WER, confidence counts and a sweep runner. Personal recordings require a supplied corpus.                                            |
 | A1, A3, A4     | 1, 10, 11 | Conservative fuzzy matching and echo filter, plus opt-in confidence gating. Added a reference-hotword sanity gate and keyword/control sweeps. Keep boosting opt-in until it improves recall on representative jargon without hurting controls.                          |
 | A2, L1, M1, M4 | 6, 12     | Bounded pieces release audio after decode. Cancellation discards queued pieces. Typed results preserve total input duration, including skipped silent chunks. Real microphone contention and allocator peak comparisons remain hardware measurements.                   |
-| A5, A6, L3     | 2, 11     | Capped gain, on by default, and one opt-in energy-gated retry. The harness compares gain, VAD, denoise, thread count, blank penalty, beam paths, piece length and model-local ORT options. Production defaults require larger paired comparisons.                       |
-| A7             | 13        | Added opt-in number formatting. Every number follows one rule; prose number words and protected spans stay.                                                                                                                                                             |
+| A5, A6, L3     | 2, 11     | Capped gain and one energy-gated retry, both on by default. The retry cut Whisper errors from 267 to 248 on 72 very soft clips and wrote nothing on 20 clips of silence or noise. The harness compares gain, VAD, denoise, thread count, blank penalty, beam paths, piece length and model-local ORT options. Production defaults require larger paired comparisons.                       |
+| A7             | 13        | Number formatting, on by default. Every number follows one rule; prose number words and protected spans stay.                                                                                                                                                             |
 | A8             | 9         | Exact invariance remains available and reports punctuation differences. `--word-invariance` separately checks normalized word sequences while recording exact-format differences.                                                                                       |
 | L2             | 15        | Tested the fallback and held-modifier behavior. Live modifier polling needs readable keyboard devices.                                                                                                                                                                  |
 | M2, M3         | 20        | Added shorter idle unload options and checksum-pinned Parakeet 110M exports. Both use 80 features and greedy decoding. CTC was the first-run default until Unified returned.                                                                                            |

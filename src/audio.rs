@@ -1,6 +1,6 @@
 use crate::backend::{Engine, PCM_LIMIT, RATE, Transcription};
 use crate::process::{CHILD_GRACE, ChildGroup, POLL_INTERVAL, nonblocking, poll, run_command};
-use crate::segments::{power, quiet_tail};
+use crate::segments::{eager_cut, pause, power, quiet_tail, quietest};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -22,6 +22,9 @@ const PREROLL_BYTES: usize = RATE;
 const HOLD_TIME: Duration = Duration::from_secs(30);
 const FIRST_AUDIO_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAGNOSTIC_LIMIT: usize = 400;
+const TRIAL_TIME: f64 = 0.9;
+const TRIAL_PAUSE: usize = RATE * 3 / 5;
+const TRIAL_MINIMUM: usize = RATE * 2;
 
 type FrameCallback = Arc<dyn Fn(f64, f64) + Send + Sync>;
 type EndCallback = Arc<dyn Fn() + Send + Sync>;
@@ -65,17 +68,91 @@ pub fn sources() -> Vec<(String, String)> {
     found
 }
 
+struct Trial {
+    length: usize,
+    limit: f64,
+    heard: Transcription,
+}
+
 #[derive(Default)]
 pub struct Committed {
     pub transcript: Transcription,
-    level: f64,
+    limit: f64,
+    trial: Option<Trial>,
+    cleaned: String,
+    checked: usize,
 }
 
 impl Committed {
     fn push(&mut self, piece: &[u8], decoded: Transcription) {
         let offset = self.transcript.audio_seconds;
         self.transcript.append(decoded, offset);
-        self.level = power(piece);
+        self.limit = 0.01 * power(piece);
+    }
+
+    fn receive(
+        &mut self,
+        engine: &Engine,
+        piece: Piece,
+        epoch: u64,
+        cancelled: &impl Fn() -> bool,
+        clean: &impl Fn(&Transcription) -> Option<String>,
+    ) -> Result<()> {
+        let trial = self.trial.take();
+        if let Some(limit) = piece.trial {
+            let length = piece.pcm.len();
+            if engine.expected_decode(length) <= TRIAL_TIME {
+                match engine.transcribe_detailed_scoped(&piece.pcm, epoch, &|| false) {
+                    Ok(heard) if heard.text.is_empty() => {}
+                    Ok(heard) => {
+                        self.trial = Some(Trial {
+                            length,
+                            limit,
+                            heard,
+                        });
+                    }
+                    Err(_) => engine.revive(epoch, cancelled)?,
+                }
+            }
+        } else {
+            let heard = match trial.filter(|trial| trial.length == piece.pcm.len()) {
+                Some(trial) => trial.heard,
+                None => engine.transcribe_detailed_scoped(&piece.pcm, epoch, cancelled)?,
+            };
+            self.push(&piece.pcm, heard);
+        }
+        let mut heard = self.transcript.clone();
+        if let Some(trial) = &self.trial {
+            let offset = heard.audio_seconds;
+            heard.append(trial.heard.clone(), offset);
+        }
+        let cleaned = clean(&heard).unwrap_or_default();
+        let same = self.cleaned.bytes().zip(cleaned.bytes());
+        self.checked = self
+            .checked
+            .min(same.take_while(|(old, new)| old == new).count());
+        self.cleaned = cleaned;
+        Ok(())
+    }
+
+    fn check_sentence(
+        &mut self,
+        engine: &Engine,
+        epoch: u64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<bool> {
+        let spaces = self.cleaned.match_indices(char::is_whitespace);
+        let end = spaces
+            .map(|(index, _)| index)
+            .filter(|index| self.cleaned[..*index].ends_with(['.', '!', '?']))
+            .chain([self.cleaned.len()])
+            .find(|end| *end > self.checked);
+        if let Some(end) = end {
+            engine.grammar_edits(&self.cleaned[..end], &|| false);
+            engine.revive(epoch, cancelled)?;
+            self.checked = end;
+        }
+        Ok(end.is_some())
     }
 
     pub fn finish(
@@ -83,10 +160,22 @@ impl Committed {
         tail: &[u8],
         decode: impl FnOnce(&[u8]) -> Result<Transcription>,
     ) -> Result<(Transcription, bool)> {
-        let skipped = !self.transcript.text.is_empty() && quiet_tail(tail, self.level);
+        let skipped = !self.transcript.text.is_empty() && quiet_tail(tail, self.limit);
         if !skipped {
+            let trial = self.trial.take().filter(|trial| {
+                // The last 0.1 s can hold the click of the stop key.
+                let end = tail.len().saturating_sub(RATE / 5).max(trial.length);
+                tail.get(trial.length..end).is_some_and(|rest| {
+                    let floor = 3.0 * quietest(&tail[..end]);
+                    quiet_tail(rest, trial.limit.min(floor.max(1e-6)))
+                })
+            });
+            let heard = match trial {
+                Some(trial) => trial.heard,
+                None => decode(tail)?,
+            };
             let offset = self.transcript.audio_seconds;
-            self.transcript.append(decode(tail)?, offset);
+            self.transcript.append(heard, offset);
         }
         Ok((self.transcript, skipped))
     }
@@ -96,19 +185,18 @@ pub fn transcribe_eager(
     engine: &Engine,
     pcm: &[u8],
     maximum_seconds: usize,
+    clean: impl Fn(&Transcription) -> Option<String>,
 ) -> Result<(Transcription, bool)> {
     let (sender, receiver) = mpsc::sync_channel(1);
     let mut session = Session::new(Arc::new(|_, _| {}), Arc::new(|| {}));
-    session.pieces = Some(PieceQueue {
-        sender,
-        maximum_seconds,
-        ctc: engine.normalizes_ctc_preroll(),
-    });
+    session.pieces = Some(PieceQueue::new(sender, maximum_seconds, engine));
+    let epoch = engine.recording_epoch();
     let mut committed = Committed::default();
     for chunk in pcm.chunks(CHUNK) {
         session.feed(chunk);
         if let Ok(piece) = receiver.try_recv() {
-            committed.push(&piece, engine.transcribe_detailed(&piece)?);
+            committed.receive(engine, piece, epoch, &|| false, &clean)?;
+            while committed.check_sentence(engine, epoch, &|| false)? {}
         }
     }
     committed.finish(session.pcm.make_contiguous(), |tail| {
@@ -116,10 +204,54 @@ pub fn transcribe_eager(
     })
 }
 
+struct Piece {
+    pcm: Vec<u8>,
+    trial: Option<f64>,
+    _busy: Arc<()>,
+}
+
 struct PieceQueue {
-    sender: mpsc::SyncSender<Vec<u8>>,
+    sender: mpsc::SyncSender<Piece>,
     maximum_seconds: usize,
     ctc: bool,
+    trial: Option<(usize, f64)>,
+    earliest: usize,
+    busy: Arc<()>,
+}
+
+impl PieceQueue {
+    fn new(sender: mpsc::SyncSender<Piece>, maximum_seconds: usize, engine: &Engine) -> Self {
+        Self {
+            sender,
+            maximum_seconds,
+            ctc: engine.normalizes_ctc_preroll(),
+            trial: None,
+            earliest: TRIAL_MINIMUM,
+            busy: Arc::new(()),
+        }
+    }
+
+    fn next(&mut self, pcm: &[u8]) -> Option<(usize, Option<f64>)> {
+        let latest = pcm.len().saturating_sub(RATE / 5);
+        if let Some((end, limit)) = self.trial
+            && latest >= end
+            && power(&pcm[latest..]) > limit
+        {
+            self.trial = None;
+            self.earliest = pcm.len() + TRIAL_PAUSE;
+        }
+        if let Some(cut) = eager_cut(pcm, self.maximum_seconds, self.ctc) {
+            return Some((self.trial.map_or(cut, |(end, _)| end), None));
+        }
+        if self.ctc
+            || self.trial.is_some()
+            || Arc::strong_count(&self.busy) > 1
+            || pcm.len() < self.earliest
+        {
+            return None;
+        }
+        pause(pcm, TRIAL_PAUSE).map(|limit| (pcm.len(), Some(limit)))
+    }
 }
 
 struct Session {
@@ -182,17 +314,21 @@ impl Session {
         let overflow = (self.pcm.len() + accepted).saturating_sub(PCM_LIMIT);
         self.pcm.drain(..overflow);
         self.pcm.extend(data);
-        if let Some(queue) = &self.pieces
-            && let Some(cut) = crate::segments::eager_cut(
-                self.pcm.make_contiguous(),
-                queue.maximum_seconds,
-                queue.ctc,
-            )
+        if let Some(queue) = &mut self.pieces
+            && let Some((length, trial)) = queue.next(self.pcm.make_contiguous())
         {
-            let piece = self.pcm.range(..cut).copied().collect();
+            let piece = Piece {
+                pcm: self.pcm.range(..length).copied().collect(),
+                trial,
+                _busy: Arc::clone(&queue.busy),
+            };
             match queue.sender.try_send(piece) {
                 Ok(()) => {
-                    self.pcm.drain(..cut);
+                    queue.trial = trial.map(|limit| (length, limit));
+                    if trial.is_none() {
+                        queue.earliest = TRIAL_MINIMUM;
+                        self.pcm.drain(..length);
+                    }
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => self.pieces = None,
                 Err(mpsc::TrySendError::Full(_)) => {}
@@ -538,6 +674,7 @@ impl Recorder {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_eager(
         target: &str,
         hold: bool,
@@ -546,15 +683,14 @@ impl Recorder {
         engine: Arc<Engine>,
         maximum_seconds: usize,
         spool: Option<&Path>,
+        clean: impl Fn(&Transcription) -> Option<String> + Send + 'static,
     ) -> Result<Self> {
         let epoch = engine.recording_epoch();
-        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(64);
+        let (sender, receiver) = mpsc::sync_channel(64);
         let mut session = Session::new(Arc::new(on_frame), Arc::new(on_end));
-        session.pieces = Some(PieceQueue {
-            sender,
-            maximum_seconds,
-            ctc: engine.normalizes_ctc_preroll(),
-        });
+        let queue = PieceQueue::new(sender, maximum_seconds, &engine);
+        let loading = Arc::clone(&queue.busy);
+        session.pieces = Some(queue);
         session.spool = spool
             .map(|path| {
                 OpenOptions::new()
@@ -572,12 +708,22 @@ impl Recorder {
         let worker = thread::spawn(move || {
             let cancelled = || interrupted.load(Ordering::Acquire);
             engine.ensure_scoped(epoch, &cancelled)?;
+            drop(loading);
             let mut committed = Committed::default();
-            for piece in receiver {
+            loop {
+                let piece = match receiver.try_recv() {
+                    Ok(piece) => piece,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        if committed.check_sentence(&engine, epoch, &cancelled)? {
+                            continue;
+                        }
+                        let Ok(piece) = receiver.recv() else { break };
+                        piece
+                    }
+                };
                 anyhow::ensure!(!cancelled(), "Speech inference cancelled");
-                let decoded = engine.transcribe_detailed_scoped(&piece, epoch, &cancelled)?;
-                anyhow::ensure!(!cancelled(), "Speech inference cancelled");
-                committed.push(&piece, decoded);
+                committed.receive(&engine, piece, epoch, &cancelled, &clean)?;
             }
             anyhow::ensure!(!cancelled(), "Speech inference cancelled");
             Ok(committed)
@@ -685,6 +831,9 @@ mod session_tests {
             sender,
             maximum_seconds: 5,
             ctc: false,
+            trial: None,
+            earliest: TRIAL_MINIMUM,
+            busy: Arc::new(()),
         });
         for _ in 0..7 * RATE * 2 / CHUNK {
             session.feed(&[0; CHUNK]);

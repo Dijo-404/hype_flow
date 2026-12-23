@@ -3,18 +3,19 @@ use bzip2::read::BzDecoder;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Write},
     os::unix::fs::FileExt,
     path::Path,
 };
+use tempfile::NamedTempFile;
 
 const RECIPE: &[u8] = include_bytes!("../assets/unified-encoder.recipe.bz2");
-const SHA256: &str = "3cdfa2340279c11a004a40bdc83362a329afeda51165d6f632a95f7144db6369";
+const SHA256: &str = "f7d0656c02a3f673f7da3eeb90054c29343b7d2e16b0fc628a77422afaae8558";
 const GRAMMAR_RECIPE: &[u8] = include_bytes!("../assets/grammar.recipe.bz2");
 pub const GRAMMAR_SHA256: &str = "0a3bf00159dc25254221eda9b3eae22046be822a3cc8ada2ecef04e8e8c69e01";
 pub const MODEL: &str = "encoder.int8.onnx";
 pub const WEIGHTS: &str = "encoder.weights";
-pub const MODEL_BYTES: u64 = 925_568;
+pub const MODEL_BYTES: u64 = 526_091;
 pub const WEIGHTS_BYTES: u64 = 653_524_992;
 pub const SIGNED_BYTES: u64 = 654_756_023;
 pub const FOUR_BIT_MODEL_BYTES: u64 = 1_052_441;
@@ -33,6 +34,10 @@ pub fn encoder(source: &Path, folder: &Path) -> Result<()> {
     rebuild(RECIPE, SHA256, source, folder)
 }
 
+pub fn renew_graph(folder: &Path, stage: &Path) -> Result<()> {
+    replace_graph(BzDecoder::new(RECIPE), SHA256, folder, stage)
+}
+
 pub fn grammar(source: &Path, folder: &Path) -> Result<()> {
     rebuild(GRAMMAR_RECIPE, GRAMMAR_SHA256, source, folder)
 }
@@ -43,6 +48,24 @@ fn rebuild(recipe: &[u8], expected: &str, source: &Path, folder: &Path) -> Resul
         digest == expected,
         "The rebuilt model failed its SHA-256 check"
     );
+    Ok(())
+}
+
+fn replace_graph(mut recipe: impl Read, expected: &str, folder: &Path, stage: &Path) -> Result<()> {
+    let mut weights = File::open(folder.join(WEIGHTS))?;
+    ensure!(&number::<5>(&mut recipe)? == b"HFR3\0", "Invalid recipe");
+    let mut graph = vec![0; length(&mut recipe)?];
+    recipe.read_exact(&mut graph).context("Truncated recipe")?;
+    let mut digest = Sha256::new_with_prefix(&graph);
+    io::copy(&mut weights, &mut digest)?;
+    ensure!(
+        format!("{:x}", digest.finalize()) == expected,
+        "The installed weights failed their SHA-256 check"
+    );
+    let mut staged = NamedTempFile::new_in(stage)?;
+    staged.write_all(&graph)?;
+    staged.as_file().sync_all()?;
+    staged.persist(folder.join(MODEL))?;
     Ok(())
 }
 
@@ -184,6 +207,26 @@ mod tests {
         ] {
             assert!(run(damaged, &SOURCE, 6).is_err());
         }
+    }
+
+    #[test]
+    fn a_new_graph_replaces_the_old_one_only_beside_the_right_weights() {
+        let folder = tempfile::tempdir().unwrap();
+        let read = || fs::read(folder.path().join(MODEL)).unwrap();
+        fs::write(folder.path().join(MODEL), b"old").unwrap();
+        let expected = format!("{:x}", Sha256::digest(b"abweights"));
+        let stage = tempfile::tempdir().unwrap();
+        let recipe = &b"HFR3\0\x02\0\0\0ab\x03"[..];
+        let renew = |stage: &Path| replace_graph(recipe, &expected, folder.path(), stage);
+        assert!(renew(stage.path()).is_err());
+        fs::write(folder.path().join(WEIGHTS), b"damaged").unwrap();
+        assert!(renew(stage.path()).is_err());
+        fs::write(folder.path().join(WEIGHTS), b"weights").unwrap();
+        assert!(renew(&stage.path().join("missing")).is_err());
+        assert_eq!(read(), b"old");
+        renew(stage.path()).unwrap();
+        assert_eq!(read(), b"ab");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
     #[test]

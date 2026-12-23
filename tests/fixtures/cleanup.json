@@ -49,6 +49,7 @@
   {
     "input": "Um, open ai and the the thing.",
     "settings": {
+      "remove_repetitions": false,
       "auto_correct": false,
       "filter_words": false,
       "corrections": "open ai => OpenAI"
@@ -152,7 +153,7 @@
   },
   {
     "input": "φͅfoo fooͅ foo_1 foo² foo١ foo–bar foo-bar",
-    "settings": { "corrections": "foo => replaced", "fuzzy_vocabulary": false },
+    "settings": { "remove_repetitions": false, "corrections": "foo => replaced", "fuzzy_vocabulary": false },
     "output": "φͅreplaced replacedͅ foo_1 foo² foo١ replaced–bar foo-bar"
   },
   {
@@ -166,6 +167,7 @@
   {
     "input": "ᲛᲔ მე, Ꭰ ꭰ",
     "settings": {
+      "remove_repetitions": false,
       "corrections": "მე => Georgian\nᎠ => Cherokee",
       "fuzzy_vocabulary": false
     },
@@ -312,12 +314,12 @@
   },
   {
     "input": "call five five five one two one two, the code is 7 7 3, bye bye",
-    "settings": { "remove_repetitions": true },
+    "settings": { "format_numbers": false, "remove_repetitions": true },
     "output": "call five five five one two one two, the code is 7 7 3, bye bye"
   },
   {
     "input": "call nine one one, the code is 7 7 3, bye bye",
-    "settings": { "remove_restarts": true },
+    "settings": { "format_numbers": false, "remove_restarts": true },
     "output": "call nine one one, the code is 7 7 3, bye bye"
   },
   {

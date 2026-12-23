@@ -893,6 +893,7 @@ mod product_tests {
             prompt: "Sinead".into(),
             fuzzy_vocabulary: true,
             confidence_filtering: true,
+            remove_repetitions: false,
             ..Config::default()
         };
         let mut word = crate::backend::WordConfidence {

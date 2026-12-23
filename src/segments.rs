@@ -3,6 +3,7 @@ use std::borrow::Cow;
 const SECOND: usize = 16_000 * 2;
 const FRAME: usize = SECOND / 100;
 const PAUSE_FRAMES: usize = 10;
+const STEP: usize = SECOND / 20;
 const CTC_PREROLL: usize = 512 * 2;
 
 fn leading_silence(pcm: &[u8]) -> usize {
@@ -92,8 +93,30 @@ pub(crate) fn power(pcm: &[u8]) -> f64 {
     sum / samples.len().max(1) as f64
 }
 
-pub(crate) fn quiet_tail(tail: &[u8], level: f64) -> bool {
-    tail.chunks(SECOND / 10).map(power).fold(0.0, f64::max) <= 0.01 * level
+fn loudest(steps: &[f64]) -> f64 {
+    steps
+        .windows(2)
+        .map(|pair| (pair[0] + pair[1]) / 2.0)
+        .fold(0.0, f64::max)
+}
+
+pub(crate) fn quiet_tail(tail: &[u8], limit: f64) -> bool {
+    loudest(&tail.rchunks(STEP).map(power).collect::<Vec<_>>()) <= limit
+}
+
+pub(crate) fn quietest(pcm: &[u8]) -> f64 {
+    let steps: Vec<f64> = pcm.rchunks_exact(STEP).map(power).collect();
+    let means = steps
+        .windows(6)
+        .map(|window| window.iter().sum::<f64>() / 6.0);
+    means.reduce(f64::min).unwrap_or_default()
+}
+
+pub(crate) fn pause(pcm: &[u8], quiet: usize) -> Option<f64> {
+    let steps: Vec<f64> = pcm.rchunks_exact(STEP).map(power).collect();
+    let level = steps.iter().sum::<f64>() / steps.len() as f64;
+    let loudest = loudest(steps.get(..quiet / STEP)?);
+    (loudest <= 0.01 * level).then(|| (0.01 * level).min((2.0 * loudest).max(1e-6)))
 }
 
 pub(crate) fn eager_cut(pcm: &[u8], maximum_seconds: usize, ctc: bool) -> Option<usize> {
@@ -111,7 +134,7 @@ pub(crate) fn eager_cut(pcm: &[u8], maximum_seconds: usize, ctc: bool) -> Option
         return Some(pause_cut(pcm, maximum.saturating_sub(4 * SECOND), maximum));
     }
     const QUIET: usize = SECOND * 3 / 5;
-    if pcm.len() + padding >= 5 * SECOND + QUIET {
+    if pcm.len() + padding >= 8 * SECOND + QUIET {
         let tail = power(&pcm[pcm.len() - QUIET..]);
         // A quiet voice also stays under the fixed level, so a pause must be 20 dB below the piece.
         if tail < 0.003 * 0.003 && tail <= 0.01 * power(pcm) {
@@ -137,8 +160,8 @@ mod bounded_tests {
 
     #[test]
     fn eager_commit_needs_minimum_speech_time_or_maximum() {
-        assert_eq!(eager_cut(&vec![0; 4 * SECOND], 20, false), None);
-        assert!(eager_cut(&vec![0; 6 * SECOND], 20, false).is_some());
+        assert_eq!(eager_cut(&vec![0; 8 * SECOND], 20, false), None);
+        assert!(eager_cut(&vec![0; 9 * SECOND], 20, false).is_some());
         assert_eq!(eager_cut(&vec![0x7f; 19 * SECOND], 20, false), None);
         assert_eq!(eager_cut(&vec![0x7f; 20 * SECOND], 20, false), None);
         assert_eq!(
@@ -150,7 +173,7 @@ mod bounded_tests {
     #[test]
     fn eager_commit_keeps_quiet_speech_whole() {
         let mut pcm: Vec<u8> = [64_i16, -64]
-            .repeat(6 * SECOND / 4)
+            .repeat(9 * SECOND / 4)
             .into_iter()
             .flat_map(i16::to_le_bytes)
             .collect();
@@ -158,8 +181,26 @@ mod bounded_tests {
         pcm.extend(vec![0; SECOND * 3 / 5]);
         assert_eq!(
             eager_cut(&pcm, 15, false),
-            Some(6 * SECOND + SECOND * 3 / 10)
+            Some(9 * SECOND + SECOND * 3 / 10)
         );
+    }
+
+    #[test]
+    fn a_pause_is_twenty_decibels_below_the_voice() {
+        let sound = |parts: &[(i16, usize)]| -> Vec<u8> {
+            let part = |(level, time): &(i16, usize)| [*level, -level].repeat(time * SECOND / 400);
+            let samples = parts.iter().flat_map(part);
+            samples.flat_map(i16::to_le_bytes).collect()
+        };
+        const QUIET: usize = SECOND * 3 / 10;
+        let room = pause(&sound(&[(3000, 200), (150, 30)]), QUIET);
+        let level = (150.0_f64 / 32768.0).powi(2);
+        assert!((room.unwrap() / level - 2.0).abs() < 0.01);
+        assert_eq!(pause(&sound(&[(3000, 200), (600, 30)]), QUIET), None);
+        assert_eq!(pause(&sound(&[(300, 300)]), QUIET), None);
+        assert_eq!(pause(&sound(&[(300, 50), (3000, 200)]), QUIET), None);
+        assert!(pause(&sound(&[(3000, 200), (0, 30)]), QUIET).is_some());
+        assert_eq!(pause(&sound(&[(0, 20)]), QUIET), None);
     }
 
     #[test]

@@ -18,6 +18,8 @@ Peak memory is about 2 GB. The new model is the float graph with these edits:
    vector code for LayerNormalization on x86. All of them share one pair of scale and bias inputs,
    because separate pairs cost about 50 MB.
 5. The weights and the positional table move to encoder.weights, so ONNX Runtime can map them.
+6. Shapes are constants or come from one frame count, and the main tensors name their dimensions.
+   Without that, planning the buffers was almost half of ONNX Runtime's load time.
 
 The recipe is little endian: "HFR3", then operations with a one-byte tag.
 0: literal (u32 length, bytes).
@@ -37,7 +39,44 @@ from pathlib import Path
 
 import numpy as np
 import onnx
-from onnx import helper, numpy_helper
+from onnx import TensorProto, helper, numpy_helper
+
+BATCH = "audio_signal_dynamic_axes_1"
+CONSTANTS = {
+    "/shape/heads": [0, -1, 8, 128],
+    "/shape/joined": [0, -1, 1024],
+    "/shape/flat": [0, 0, -1],
+    "/shape/pads": [0, 0, 0, 1, 0, 0, 0, 0],
+    "/shape/keep": [0, 0],
+    "/shape/rest": [-1],
+}
+SHAPE_INPUTS = {
+    "/pre_encode/Reshape": (1, "/shape/flat"),
+    "self_attn/Reshape": (1, "/shape/heads"),
+    "self_attn/Reshape_1": (1, "/shape/heads"),
+    "self_attn/Reshape_2": (1, "/shape/heads"),
+    "self_attn/Reshape_3": (1, "/shape/heads"),
+    "self_attn/Pad": (1, "/shape/pads"),
+    "self_attn/Reshape_6": (1, "/shape/turned"),
+    "self_attn/Reshape_7": (1, "/shape/back"),
+    "self_attn/Slice_3": (2, "/norm/frames"),
+    "self_attn/Reshape_8": (1, "/shape/joined"),
+}
+DIMENSIONS = {
+    "/pos_enc/Mul": [BATCH, "frames", 1024],
+    "/pos_enc/Slice": [1, "span", 1024],
+    "self_attn/Reshape": [BATCH, "frames", 8, 128],
+    "self_attn/Reshape_1": [BATCH, "frames", 8, 128],
+    "self_attn/Reshape_2": [BATCH, "frames", 8, 128],
+    "self_attn/Reshape_3": [1, "span", 8, 128],
+    "self_attn/Pad": [BATCH, 8, "frames", "wide"],
+    "self_attn/Reshape_6": [BATCH, 8, "wide", "frames"],
+    "self_attn/Slice_1": [BATCH, 8, "span", "frames"],
+    "self_attn/Reshape_7": [BATCH, 8, "frames", "span"],
+    "self_attn/Slice_3": [BATCH, 8, "frames", "frames"],
+    "self_attn/Reshape_8": [BATCH, "frames", 1024],
+    "conv/depthwise_conv/Conv": [BATCH, 1024, "frames"],
+}
 
 
 def external(tensor):
@@ -63,6 +102,7 @@ def edit(published, float_path, folder):
     stored = {item.name: item for item in graph.initializer}
     integers = {item.name: item for item in onnx.load(str(published)).graph.initializer}
     tensors, sources, products, renamed, once, nodes = {}, {}, {}, {}, set(), []
+    named = {}
     readers = Counter(
         node.input[0]
         for node in graph.node
@@ -100,6 +140,11 @@ def edit(published, float_path, folder):
         node.input[:] = [renamed.get(name, name) for name in node.input]
         kind, inputs, target = node.op_type, node.input, node.output[0]
         module = re.sub(r"^/layers\.\d+/", "", node.name)
+        if module in SHAPE_INPUTS:
+            place, shape = SHAPE_INPUTS[module]
+            inputs[place] = shape
+        if module in DIMENSIONS:
+            named[target] = DIMENSIONS[module]
         if kind == "MatMul" and inputs[1] in stored:
             product(inputs[0], inputs[1], target)
         elif kind == "Add" and inputs[1] in products and inputs[0] in stored:
@@ -113,8 +158,15 @@ def edit(published, float_path, folder):
             renamed[target] = inputs[0]
         elif module in ("self_attn/Where", "self_attn/Where_1", "conv/Where"):
             renamed[target] = inputs[2]
-        elif module in ("conv/Transpose", "conv/Transpose_1"):
+        elif module in (
+            "conv/Transpose",
+            "conv/Transpose_1",
+            "conv/depthwise_conv/Pad",
+        ):
             renamed[target] = inputs[0]
+        elif module == "conv/depthwise_conv/Conv":
+            next(item for item in node.attribute if item.name == "pads").ints[:] = [4, 4]
+            nodes.append(node)
         elif module.startswith("conv/pointwise_conv"):
             source = inputs[0]
             if module.startswith("conv/pointwise_conv2"):
@@ -133,11 +185,21 @@ def edit(published, float_path, folder):
             if "/norm" not in once:
                 once.add("/norm")
                 add("Shape", [inputs[0]], ["/norm/frames"], start=1, end=2)
+                add(
+                    "Concat", ["/shape/flat", "/norm/frames"], ["/shape/turned"], axis=0
+                )
+                add(
+                    "Concat",
+                    ["/shape/keep", "/norm/frames", "/shape/rest"],
+                    ["/shape/back"],
+                    axis=0,
+                )
                 for name, value in (("/norm/ones", 1.0), ("/norm/zeros", 0.0)):
                     value = helper.make_tensor(
-                        "value", onnx.TensorProto.FLOAT, [1], [value]
+                        "value", TensorProto.FLOAT, [1], [value]
                     )
                     add("ConstantOfShape", ["/norm/frames"], [name], value=value)
+                    named[name] = ["frames"]
             epsilon = next(item.f for item in node.attribute if item.name == "epsilon")
             plain, scaled = target + "/plain", target + "/scaled"
             add(
@@ -166,9 +228,15 @@ def edit(published, float_path, folder):
     for name, tensor in stored.items():
         if name in needed:
             tensors[name] = float_tensor(tensor, float_path.parent)
+    for name, values in CONSTANTS.items():
+        tensors[name] = numpy_helper.from_array(np.array(values, np.int64), name)
     del graph.node[:], graph.initializer[:], graph.value_info[:]
     graph.node.extend(reversed(kept))
     graph.initializer.extend(tensors.values())
+    graph.value_info.extend(
+        helper.make_tensor_value_info(name, TensorProto.FLOAT, dimensions)
+        for name, dimensions in named.items()
+    )
     model.opset_import.append(helper.make_opsetid("com.microsoft", 1))
     model.producer_name = "hype-flow"
     folder.mkdir()

@@ -326,7 +326,10 @@ fn evaluate(options: Options) -> Result<bool> {
         for repeat in 0..options.repeats {
             let start = Instant::now();
             let (current_detailed, skipped) = if options.eager {
-                transcribe_eager(&engine, &pcm, values.max_piece_seconds as usize)?
+                let maximum = values.max_piece_seconds as usize;
+                transcribe_eager(&engine, &pcm, maximum, |heard| {
+                    clean_transcription(heard, &values).ok()
+                })?
             } else {
                 (engine.transcribe_detailed(&pcm)?, false)
             };

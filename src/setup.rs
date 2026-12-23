@@ -772,8 +772,12 @@ fn install_from(
     let downloads = root.join("downloads");
     let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
     let model_target = models.join(specification.name);
-    let reuse_model = model_installed(&model_target, specification);
     let rebuilds = specification.name == MODEL_NAME && rebuild::supported();
+    let stage = Builder::new().prefix(STAGE_PREFIX).tempdir_in(root)?;
+    if rebuilds && !model_installed(&model_target, specification) {
+        let _ = rebuild::renew_graph(&model_target, stage.path());
+    }
+    let reuse_model = model_installed(&model_target, specification);
     let outdated = wrong_encoder_for_cpu(&model_target, specification, rebuild::supported());
     let upgrades = rebuilds
         && outdated
@@ -800,7 +804,6 @@ fn install_from(
         BACKEND_SHA256,
     )?;
     let backend = root.join("backend");
-    let stage = Builder::new().prefix(STAGE_PREFIX).tempdir_in(root)?;
     let model = stage.path().join("model");
     let rebuild_from = |source: &Path| {
         progress("Preparing the model for this computer");
@@ -897,12 +900,10 @@ fn install_from(
         return Err(io::Error::last_os_error()).context("Could not flush staged speech files");
     }
     activate(stage, &targets)?;
-    if outdated {
-        let previous = models.join(format!("{}.previous", specification.name));
-        if !previous.is_symlink() {
-            for name in [rebuild::MODEL, rebuild::WEIGHTS] {
-                let _ = fs::remove_file(previous.join(name));
-            }
+    let previous = models.join(format!("{}.previous", specification.name));
+    if (outdated || previous.join(rebuild::WEIGHTS).is_file()) && !previous.is_symlink() {
+        for name in [rebuild::MODEL, rebuild::WEIGHTS] {
+            let _ = fs::remove_file(previous.join(name));
         }
     }
     let _ = fs::remove_file(&model_archive);
@@ -1259,6 +1260,11 @@ mod tests {
         fs::create_dir_all(interrupted.join("model")).unwrap();
         fs::create_dir(&saved).unwrap();
         fs::write(saved.join(ACTIVATING), "").unwrap();
+        let previous = model.with_file_name(format!("{}.previous", specification.name));
+        fs::create_dir(&previous).unwrap();
+        for name in [rebuild::MODEL, rebuild::WEIGHTS, "tokens.txt"] {
+            fs::write(previous.join(name), "old").unwrap();
+        }
         let worker = root.path().join("shipped-worker");
         build_probe_worker(&worker);
         install_from(
@@ -1275,6 +1281,9 @@ mod tests {
             assert_eq!(fs::read_to_string(&session).unwrap(), SESSION);
         }
         assert!(!interrupted.exists() && saved.exists());
+        assert!(!previous.join(rebuild::MODEL).exists());
+        assert!(!previous.join(rebuild::WEIGHTS).exists());
+        assert!(previous.join("tokens.txt").exists());
         let stages = fs::read_dir(root.path())
             .unwrap()
             .flatten()
@@ -1433,7 +1442,7 @@ mod tests {
         }
         let worker = root.path().join("shipped-worker");
         build_probe_worker(&worker);
-        assert!(wrong_encoder_for_cpu(&model, &specification, true));
+        assert!(!model_installed(&model, &specification));
         install_from(
             root.path(),
             &specification,
