@@ -41,7 +41,8 @@ const QUANTIZED_FILES: &[&str] = &[
     "tokens.txt",
 ];
 const SESSION_FILE: &str = "setup-session.cfg";
-const SESSION: &str = "EnableCpuMemArena=0\nEnableMemPattern=0\n";
+const SESSION: &str =
+    "EnableCpuMemArena=0\nEnableMemPattern=0\nSessionConfig.session.intra_op.allow_spinning=0\n";
 const MODEL_BYTES: u64 = 663_043_117;
 const PUBLISHED_ENCODER_BYTES: u64 = 654_040_552;
 const RUNTIME_ROOM: u64 = 150_000_000;
@@ -698,6 +699,9 @@ pub fn ensure_installed(values: &Config) -> Result<()> {
             && (wrong_encoder_for_cpu(&model, &spec, rebuild::supported())
                 || worker_differs(&shipped, Path::new(&values.server))))
     {
+        if managed && spec.name == MODEL_NAME && rebuild::supported() {
+            write_session(&model)?;
+        }
         println!("Speech model already installed");
         return Ok(());
     }
