@@ -208,7 +208,8 @@ At −40 dBFS, WER fell from 10.49% to 6.36% and deletions from 162 to 69.
 
 A key click or cough no longer blocks that gain for a soft voice. On 168 test clips of
 soft speech with a click or cough mixed in, errors fell from 8.75% to 5.96% (paired
-difference 1.0 to 4.9 points). On 1,120 other clips they went from 10.60% to 10.58%.
+difference 1.0 to 4.9 points). Only loud sounds of
+up to 0.3 seconds are ignored, so a short reply after a long wait is not mistaken for one. On 1,120 other clips they went from 10.60% to 10.58%.
 These are synthetic mixes. No denoiser that was tried lowered errors within the
 memory and time limits, so noise suppression stays off.
 

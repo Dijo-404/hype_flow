@@ -710,7 +710,8 @@ fn normalize_gain(audio: &mut [f32]) -> f32 {
     }
     let target = std::f32::consts::FRAC_1_SQRT_2;
     let at = |percent: usize| peaks[(peaks.len() - 1) * percent / 100];
-    let quiet = at(95) * MAX_GAIN <= target && at(80) >= 2.5 * at(20).max(0.0001);
+    let voice = at(95).max(peaks[peaks.len().saturating_sub(4)]);
+    let quiet = voice * MAX_GAIN <= target && at(80) >= 2.5 * at(20).max(0.0001);
     let gain = if quiet {
         MAX_GAIN
     } else {
@@ -968,6 +969,13 @@ mod tests {
         ] {
             assert!(normalize_gain(&mut other) < 1.2);
         }
+        let mut cough = recording(0.01, 48_000);
+        cough[67_200..72_000].fill(0.6);
+        assert_eq!(normalize_gain(&mut cough), MAX_GAIN);
+        let mut reply = vec![0.0; 224_000];
+        reply[64_000..].fill(0.01);
+        reply[192_000..198_400].fill(0.5);
+        assert!(normalize_gain(&mut reply) < 1.5);
     }
     #[test]
     fn gain_preserves_silence_caps_boost_and_never_clips() {
