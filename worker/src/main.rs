@@ -1,13 +1,17 @@
 use std::env;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 
@@ -303,7 +307,9 @@ impl<'api> Decoder<'api> {
 
         let recognizer = Native::new(
             api,
-            unsafe { (api.SherpaOnnxCreateOfflineRecognizer)(&config) },
+            keep_out_of_cache(&options.encoder, || unsafe {
+                (api.SherpaOnnxCreateOfflineRecognizer)(&config)
+            }),
             api.SherpaOnnxDestroyOfflineRecognizer,
         )
         .context("initialize offline recognizer")?;
@@ -787,6 +793,7 @@ fn run(options: &Options, input: &mut impl Read, output: &mut impl Write) -> Res
                     Ok(model) => drop(grammar.set(model)),
                     Err(error) => eprintln!("grammar model: {error:#}"),
                 }
+                return_free_memory();
             });
         }
         serve(&decoder, &grammar, input, output)
@@ -819,10 +826,37 @@ fn serve(
             }
             _ => return Ok(ExitCode::from(USAGE)),
         }
-        #[cfg(target_env = "gnu")]
-        unsafe {
-            libc::malloc_trim(0);
-        }
+        return_free_memory();
+    }
+}
+
+fn keep_out_of_cache<T>(encoder: &CString, load: impl FnOnce() -> T) -> T {
+    let weights =
+        Path::new(OsStr::from_bytes(encoder.as_bytes())).with_file_name("encoder.weights");
+    let Ok(weights) = File::open(weights) else {
+        return load();
+    };
+    let loaded = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let cleaner = scope.spawn(|| {
+            while !loaded.load(Ordering::Relaxed) {
+                thread::park_timeout(Duration::from_millis(50));
+                unsafe {
+                    libc::posix_fadvise(weights.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED)
+                };
+            }
+        });
+        let result = load();
+        loaded.store(true, Ordering::Relaxed);
+        cleaner.thread().unpark();
+        result
+    })
+}
+
+fn return_free_memory() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 

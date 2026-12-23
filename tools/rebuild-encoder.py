@@ -1,38 +1,43 @@
 #!/usr/bin/env -S uv run --script
-"""Write the recipe that setup uses to rebuild the published Unified encoder with 4-bit weights.
+"""Write the recipe that setup uses to rebuild the published Unified encoder for VNNI CPUs.
 
 usage: rebuild-encoder.py <published encoder> <signed encoder> <float encoder> <new folder> <recipe.bz2>
 
 The signed encoder is the 654,756,023-byte file that setup made at commit 3e10adb. Setup can start
-from either file, so an existing install needs no download. The float export comes from
+from either file. The float export comes from
 csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-non-streaming on Hugging Face at
 e69c9fb5322532e9995b116b6f1e4b34ab0c4b13, with encoder.weights beside encoder.onnx.
-Peak memory is about 2 GB. The new model is the float graph with three edits:
+Peak memory is about 2 GB. The new model is the float graph with these edits:
 
-1. The 217 matrix products and 48 pointwise convolutions become MatMulNBits. Their weights come from
-   the published INT8 weights: 4 bits, blocks of 128, symmetric, accuracy level 4.
-2. The other weights move to encoder.weights, so ONNX Runtime can map them from disk.
-3. The positional table moves there too.
+1. The 217 matrix products and 48 pointwise convolutions use the published INT8 weights, moved from
+   uint8 to int8 for the AVX-VNNI kernels. Products that read the same tensor quantize it once.
+2. The padding masks go. They are all true when one recording fills the whole input, which is how
+   the worker calls the model.
+3. The convolution modules stay channel-last, so each needs two transposes instead of six.
+4. The 120 layer normalizations become InstanceNormalization, Mul and Add. ONNX Runtime 1.28 has no
+   vector code for LayerNormalization on x86. All of them share one pair of scale and bias inputs,
+   because separate pairs cost about 50 MB.
+5. The weights and the positional table move to encoder.weights, so ONNX Runtime can map them.
 
-The recipe is little endian: "HFR2", then operations with a one-byte tag.
+The recipe is little endian: "HFR3", then operations with a one-byte tag.
 0: literal (u32 length, bytes).
 1: copy (u64 published offset, u64 signed offset, u32 length).
-2: quantize (u64 published offset, u64 signed offset, u32 inputs, u32 outputs, u8 zero point,
-   u8 set when the published rows are outputs, f32 scale). Writes the codes, then the scales.
+2: signed weights (u64 published offset, u64 signed offset, u32 rows, u32 columns). The signed file
+   holds them ready to copy. Published bytes are XORed with 0x80 and transposed.
 3: continue in encoder.weights.
 """
 
 import bz2
 import hashlib
+import re
 import struct
 import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper
-
-BLOCK = 128
 
 
 def external(tensor):
@@ -52,101 +57,117 @@ def float_tensor(tensor, folder):
     return numpy_helper.from_array(values.reshape(tensor.dims), tensor.name)
 
 
-def quantize(weights, scale):
-    blocks = weights.T.reshape(-1, BLOCK).astype(np.int32)
-    size = np.abs(blocks)
-    peak = np.take_along_axis(blocks, size.argmax(1)[:, None], 1)[:, 0]
-    assert peak.all()
-    spread = np.sqrt((blocks * blocks).sum(1) / BLOCK)
-
-    def encode(inverse):
-        products = blocks.astype(np.float32) * inverse.astype(np.float32)[:, None]
-        return np.clip(np.rint(products), -8, 7).astype(np.int32)
-
-    best, step = np.zeros(len(blocks)), np.zeros(len(blocks))
-    for percent in range(60, 106, 3):
-        codes = encode(-800 / (peak * percent))
-        product, square = blocks * codes, codes * codes
-        top = (size * product).sum(1) + spread * product.sum(1)
-        bottom = (size * square).sum(1) + spread * square.sum(1)
-        gain = top * top / bottom
-        better = gain > best
-        best[better], step[better] = gain[better], (top / bottom)[better]
-    codes = (encode(1 / step) + 8).astype(np.uint8)
-    packed = codes[:, ::2] | codes[:, 1::2] << 4
-    return packed, (step * scale).astype(np.float32)
-
-
 def edit(published, float_path, folder):
     model = onnx.load(str(float_path), load_external_data=False)
     graph = model.graph
     stored = {item.name: item for item in graph.initializer}
     integers = {item.name: item for item in onnx.load(str(published)).graph.initializer}
-    tensors, products, nodes = {}, {}, []
+    tensors, sources, products, renamed, once, nodes = {}, {}, {}, {}, set(), []
+    readers = Counter(
+        node.input[0]
+        for node in graph.node
+        if node.op_type == "MatMul" and node.input[1] in stored
+    )
 
-    def product(node, source, target, turned):
-        weight, zero, scale = (
-            numpy_helper.to_array(integers[node.input[1] + suffix])
-            for suffix in ("_quantized", "_zero_point", "_scale")
-        )
-        values = weight.astype(np.int16) - int(zero)
-        if turned:
-            values = values[:, :, 0].T
-        (inputs, outputs), name = values.shape, node.name + "/nbits"
-        codes, scales = quantize(values, float(scale))
-        codes = codes.reshape(outputs, -1, BLOCK // 2)
-        for suffix, item in (("/codes", codes), ("/scales", scales)):
-            tensors[name + suffix] = numpy_helper.from_array(item, name + suffix)
-        products[name + "/codes"] = (
-            node.input[1] + "_quantized",
-            (inputs, outputs, int(zero), turned, float(scale)),
-        )
-        return helper.make_node(
-            "MatMulNBits",
-            [source, name + "/codes", name + "/scales"],
-            [target],
-            name,
-            domain="com.microsoft",
-            K=inputs,
-            N=outputs,
-            bits=4,
-            block_size=BLOCK,
-            accuracy_level=4,
-        )
+    def add(kind, inputs, outputs, **attributes):
+        node = helper.make_node(kind, inputs, outputs, outputs[0], **attributes)
+        nodes.append(node)
+        return node
+
+    def product(source, weight, target):
+        names = [weight + end for end in ("_quantized", "_scale", "_zero_point")]
+        weight, scale, zero = names
+        tensors[scale] = integers[scale]
+        for name in (weight, zero):
+            values = (numpy_helper.to_array(integers[name]) ^ 0x80).view(np.int8)
+            sources[name] = values.shape[:2] if values.ndim == 3 else (1, values.size)
+            if values.ndim == 3:
+                values = np.ascontiguousarray(values[:, :, 0].T)
+            tensors[name] = numpy_helper.from_array(values, name)
+        if readers[source] > 1:
+            quantized = [source + end for end in ("/quantized", "/scale", "/zero")]
+            if source not in once:
+                once.add(source)
+                add("DynamicQuantizeLinear", [source], quantized)
+            value, step, middle = quantized
+            kind = "MatMulIntegerToFloat"
+            inputs = [value, weight, step, scale, middle, zero]
+        else:
+            kind, inputs = "DynamicQuantizeMatMul", [source, *names]
+        products[target] = add(kind, inputs, [target], domain="com.microsoft")
 
     for node in graph.node:
-        if node.op_type == "MatMul" and node.input[1] in stored:
-            nodes.append(product(node, node.input[0], node.output[0], False))
-        elif node.op_type == "Conv" and "pointwise" in node.name:
-            turned, plain, bias = (node.name + end for end in ("/nlc", "/mm", "/bias"))
-            swap = {"op_type": "Transpose", "perm": [0, 2, 1]}
-            nodes += [
-                helper.make_node(
-                    inputs=[node.input[0]], outputs=[turned], name=turned, **swap
-                ),
-                product(node, turned, plain, True),
-                helper.make_node("Add", [plain, node.input[2]], [bias], bias),
-                helper.make_node(
-                    inputs=[bias],
-                    outputs=[node.output[0]],
-                    name=node.name + "/ncl",
-                    **swap,
-                ),
-            ]
-        elif node.op_type == "Constant" and node.ByteSize() > 1 << 20:
+        node.input[:] = [renamed.get(name, name) for name in node.input]
+        kind, inputs, target = node.op_type, node.input, node.output[0]
+        module = re.sub(r"^/layers\.\d+/", "", node.name)
+        if kind == "MatMul" and inputs[1] in stored:
+            product(inputs[0], inputs[1], target)
+        elif kind == "Add" and inputs[1] in products and inputs[0] in stored:
+            products[inputs[1]].input.append(inputs[0])
+            renamed[target] = inputs[1]
+        elif (
+            kind == "Mul"
+            and module.startswith("/pre_encode/")
+            and "/Expand" in inputs[1]
+        ):
+            renamed[target] = inputs[0]
+        elif module in ("self_attn/Where", "self_attn/Where_1", "conv/Where"):
+            renamed[target] = inputs[2]
+        elif module in ("conv/Transpose", "conv/Transpose_1"):
+            renamed[target] = inputs[0]
+        elif module.startswith("conv/pointwise_conv"):
+            source = inputs[0]
+            if module.startswith("conv/pointwise_conv2"):
+                source = target + "/turned"
+                add("Transpose", [inputs[0]], [source], perm=[0, 2, 1])
+            product(source, inputs[1], target)
+            products[target].input.append(inputs[2])
+        elif module == "conv/Split":
+            next(item for item in node.attribute if item.name == "axis").i = 2
+            nodes.append(node)
+        elif module == "conv/Mul":
+            node.output[0] = target + "/turned"
+            nodes.append(node)
+            add("Transpose", [node.output[0]], [target], perm=[0, 2, 1])
+        elif kind == "LayerNormalization":
+            if "/norm" not in once:
+                once.add("/norm")
+                add("Shape", [inputs[0]], ["/norm/frames"], start=1, end=2)
+                for name, value in (("/norm/ones", 1.0), ("/norm/zeros", 0.0)):
+                    value = helper.make_tensor(
+                        "value", onnx.TensorProto.FLOAT, [1], [value]
+                    )
+                    add("ConstantOfShape", ["/norm/frames"], [name], value=value)
+            epsilon = next(item.f for item in node.attribute if item.name == "epsilon")
+            plain, scaled = target + "/plain", target + "/scaled"
+            add(
+                "InstanceNormalization",
+                [inputs[0], "/norm/ones", "/norm/zeros"],
+                [plain],
+                epsilon=epsilon,
+            )
+            add("Mul", [plain, inputs[1]], [scaled])
+            add("Add", [scaled, inputs[2]], [target])
+        elif kind == "Constant" and node.ByteSize() > 1 << 20:
             table = node.attribute[0].t
-            table.name = node.output[0]
-            tensors[table.name] = table
+            table.name = target
+            tensors[target] = table
         else:
             nodes.append(node)
-    assert len(products) == 265
 
-    needed = {name for node in nodes for name in node.input}
-    for name in stored:
+    counts = Counter(node.op_type for node in nodes)
+    assert counts["DynamicQuantizeMatMul"] + counts["MatMulIntegerToFloat"] == 265
+    assert counts["InstanceNormalization"] == 120
+    needed, kept = {item.name for item in graph.output}, []
+    for node in reversed(nodes):
+        if needed & set(node.output):
+            kept.append(node)
+            needed |= set(node.input)
+    for name, tensor in stored.items():
         if name in needed:
-            tensors[name] = float_tensor(stored[name], float_path.parent)
+            tensors[name] = float_tensor(tensor, float_path.parent)
     del graph.node[:], graph.initializer[:], graph.value_info[:]
-    graph.node.extend(nodes)
+    graph.node.extend(reversed(kept))
     graph.initializer.extend(tensors.values())
     model.opset_import.append(helper.make_opsetid("com.microsoft", 1))
     model.producer_name = "hype-flow"
@@ -157,7 +178,7 @@ def edit(published, float_path, folder):
         save_as_external_data=True,
         location="encoder.weights",
     )
-    return products
+    return sources
 
 
 def places(path):
@@ -176,7 +197,7 @@ def places(path):
     return found
 
 
-def recipe(published, signed, folder, products):
+def recipe(published, signed, folder, sources):
     path, weights = folder / "encoder.int8.onnx", folder / "encoder.weights"
     before = places(published), places(signed)
     graph = onnx.load(str(path), load_external_data=False).graph
@@ -190,15 +211,11 @@ def recipe(published, signed, folder, products):
     def literal(content):
         return struct.pack("<BI", 0, len(content)) + content if content else b""
 
-    operations = [b"HFR2", literal(model), b"\3"]
+    operations = [b"HFR3", literal(model), b"\3"]
     for start, length, name in sorted(spans):
-        if name in products:
-            source, shape = products[name]
-            offsets = [place[source] for place in before]
-            operation = struct.pack("<BQQIIBBf", 2, *offsets, *shape)
-        elif name.endswith("/nbits/scales"):
-            assert start == end
-            operation = b""
+        if name in sources:
+            offsets = [place[name] for place in before]
+            operation = struct.pack("<BQQII", 2, *offsets, *sources[name])
         else:
             digest = hashlib.sha256(data[start : start + length]).digest()
             if digest in before[0]:
@@ -216,6 +233,6 @@ def recipe(published, signed, folder, products):
 
 if __name__ == "__main__":
     published, signed, float_path, folder, output = map(Path, sys.argv[1:])
-    products = edit(published, float_path, folder)
-    content = recipe(published, signed, folder, products)
+    sources = edit(published, float_path, folder)
+    content = recipe(published, signed, folder, sources)
     output.write_bytes(bz2.compress(content, 9))

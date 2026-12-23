@@ -399,7 +399,7 @@ while head := sys.stdin.buffer.read(4):
         sys.exit(1)
     if 'slow' in text:
         time.sleep(.4)
-    send({'edits': [[3, 5, 'goes', '$TRANSFORM_VERB_VB_VBZ']]})
+    send({'edits': [[3, 5, 'goes', '$TRANSFORM_VERB_VB_VBZ', .98]]})
 "#
     );
     let (temp, mut config) = fake_config(&script);
@@ -411,11 +411,11 @@ while head := sys.stdin.buffer.read(4):
     engine.stop();
     engine.prepare();
 
-    let grammar = temp.path().join("og-gector-bert-en-int8");
+    let grammar = temp.path().join("gector-bert-en-int8");
     fs::create_dir(&grammar).unwrap();
     for file in [
         "NOTICE",
-        "labels.json",
+        "config.json",
         "vocab.txt",
         "verb-form-vocab.txt",
         "model.int8.onnx",

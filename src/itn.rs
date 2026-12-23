@@ -286,7 +286,10 @@ fn digits(sentence: &str) -> String {
     let open = |i: usize| words[i].1.ends_with(char::is_alphanumeric);
     let tens = |i: usize| small_value(at(i)).is_some_and(|v| v >= 20);
     let unit = |i: usize| {
-        i < words.len() && open(i - 1) && (UNITS.contains(&at(i)) || CURRENCY.contains(&at(i)))
+        let per_cent = at(i) == "per" && at(i + 1) == "cent" && open(i);
+        i < words.len()
+            && open(i - 1)
+            && (UNITS.contains(&at(i)) || CURRENCY.contains(&at(i)) || per_cent)
     };
 
     let mut counts: Vec<Count> = Vec::new();
@@ -468,7 +471,7 @@ fn signs(text: &str) -> String {
     let [percent, range, between, dollars, clock, meridiem] = RES.get_or_init(|| {
         let number = r"\d[\d,]*(?:\.\d+)?(?: (?:million|billion))?";
         [
-            r"(\d)(?: ?%| percent\b)".to_string(),
+            r"(\d)(?: ?%| per ?cent\b)".to_string(),
             format!(r"(?i)(^|[^\w$.])({number}) (to|or) ({number} dollars?\b)"),
             format!(r"(?i)(\bbetween )({number}) (and) ({number} dollars?\b)"),
             format!(r"(?i)(^|[^\w$.])({number}) dollars?\b(?: and (\d\d?) cents?\b)?"),
@@ -702,6 +705,7 @@ mod tests {
             ("a few hundred times", "a few hundred times"),
             ("a million dollars or 25 dollars", "$1 million or $25"),
             ("10 percent, five percent and 3 %", "10%, 5% and 3%"),
+            ("a hundred per cent, not five per cent", "100%, not 5%"),
             (
                 "the twenty first of March, not the twenty-third",
                 "the 21st of March, not the 23rd",

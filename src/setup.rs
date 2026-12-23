@@ -23,6 +23,7 @@ use tempfile::{Builder, NamedTempFile, TempDir};
 
 const RELEASE: &str = "1.13.8";
 const RUNTIME_NAME: &str = "sherpa-onnx-v1.13.8-linux-x64-shared-no-tts";
+const RUNTIME_LIBRARIES: [&str; 2] = ["lib/libsherpa-onnx-c-api.so", "lib/libonnxruntime.so"];
 const BACKEND_SHA256: &str = "d0f96c8b65c6cd0974fada22737e337de81bc8cd2abbec2e39caf358b1eec5fc";
 const MODEL_SHA256: &str = "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150";
 const MODEL_NAME: &str = "parakeet-unified-en-int8";
@@ -131,9 +132,9 @@ pub(crate) fn variant_for_path(model: &Path) -> &'static str {
 pub fn model_files(model: &Path) -> &'static [&'static str] {
     if variant_for_path(model) == "parakeet-ctc" {
         CTC_FILES
-    } else if fs::metadata(model.join(rebuild::MODEL))
-        .is_ok_and(|info| info.len() == rebuild::MODEL_BYTES)
-    {
+    } else if fs::metadata(model.join(rebuild::MODEL)).is_ok_and(|info| {
+        [rebuild::MODEL_BYTES, rebuild::FOUR_BIT_MODEL_BYTES].contains(&info.len())
+    }) {
         QUANTIZED_FILES
     } else {
         MODEL_FILES
@@ -150,7 +151,7 @@ pub fn provider(values: &Config) -> String {
     }
 }
 
-pub const NATIVE_VERSION: &str = "10";
+pub const NATIVE_VERSION: &str = "12";
 const TOKENIZER_REVISION: &str = "7a16ff98b72e5b0beba6f182a5357c704d977b15";
 const TOKENIZER_SHA256: &str = "07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9";
 const AUDIO_MODELS: &[(&str, &str, &str)] = &[
@@ -166,16 +167,18 @@ const AUDIO_MODELS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-const GRAMMAR_NAME: &str = "og-gector-bert-en-int8";
-const GRAMMAR_URL: &str = "https://huggingface.co/zazzn/og-gector-bert-en/resolve/fbf135d47616fa5063d59b50040d3928aa841646";
+const GRAMMAR_NAME: &str = "gector-bert-en-int8";
+const GRAMMAR_MODEL: &str = "model.int8.onnx";
+const GRAMMAR_URL: &str = "https://huggingface.co/proofbird/gector-bert-en/resolve/354551555cd94befefccfabe3f77abc3a7641ca6";
 const GRAMMAR_FILES: &[(&str, &str)] = &[
+    (GRAMMAR_MODEL, rebuild::GRAMMAR_SHA256),
     (
         "NOTICE",
-        "2dde462e76036ad7e1301b106f4cb3672e65fbdb3d5c0b986ce5b9aa20d34dab",
+        "b1db6f06881c41881f7defbde425122f6c4c29c1eaec33fea7c43bde4170e7a3",
     ),
     (
-        "labels.json",
-        "e7d67208e7b26ccb0a93a6544516b5e06938b30fe18e36648e865a1fcc379a02",
+        "config.json",
+        "ddd9e3b56a65c26ee49340ca866585a378f1396823ba6918870668d2e40683ed",
     ),
     (
         "vocab.txt",
@@ -183,12 +186,21 @@ const GRAMMAR_FILES: &[(&str, &str)] = &[
     ),
     (
         "verb-form-vocab.txt",
-        "5906804ec8a1acd8cbfc2918522bf429ce5edded8bbc46ffc2be861d280d3abf",
+        "191298bbb8a5bc61efceb753fe092e10c838b0ac06eb1cc883e067d8cbc9deed",
     ),
-    (
-        "model.int8.onnx",
-        "6065fc5d6e10f33f485bc43dd59bda892454e4ed7cf9bd6f7e5e50b4e42b4e4f",
-    ),
+];
+const GRAMMAR_SOURCE: (&str, &str) = (
+    "model.onnx",
+    "fe80ee10aa344b9aa3ffd8a11e1c8b7bc5fefca79df0e03d1599629b7cb47af3",
+);
+const GRAMMAR_ROOM: u64 = 550_000_000;
+const OLD_GRAMMAR_NAME: &str = "og-gector-bert-en-int8";
+const OLD_GRAMMAR_FILES: &[&str] = &[
+    GRAMMAR_MODEL,
+    "NOTICE",
+    "labels.json",
+    "vocab.txt",
+    "verb-form-vocab.txt",
 ];
 
 pub fn grammar_dir(values: &Config) -> PathBuf {
@@ -218,14 +230,35 @@ pub fn install_grammar(values: &Config, progress: impl Fn(&str)) -> Result<bool>
         return Ok(false);
     }
     let client = client()?;
-    for (name, expected) in GRAMMAR_FILES {
+    let fetch = |name: &str, expected: &str| {
         download(
             &client,
             &format!("{GRAMMAR_URL}/{name}"),
             &directory.join(name),
             expected,
             &progress,
-        )?;
+        )
+    };
+    for (name, expected) in &GRAMMAR_FILES[1..] {
+        fetch(name, expected)?;
+    }
+    if !directory.join(GRAMMAR_MODEL).is_file() {
+        ensure_space(&directory, GRAMMAR_ROOM)?;
+        fetch(GRAMMAR_SOURCE.0, GRAMMAR_SOURCE.1)?;
+        let source = directory.join(GRAMMAR_SOURCE.0);
+        progress("Preparing the grammar model");
+        let stage = directory.join(STAGE_PREFIX);
+        let _ = fs::remove_dir_all(&stage);
+        fs::create_dir(&stage)?;
+        rebuild::grammar(&source, &stage)?;
+        let _ = fs::remove_file(source);
+        let old = directory.with_file_name(OLD_GRAMMAR_NAME);
+        for name in OLD_GRAMMAR_FILES {
+            let _ = fs::remove_file(old.join(name));
+        }
+        let _ = fs::remove_dir(old);
+        fs::rename(stage.join(rebuild::MODEL), directory.join(GRAMMAR_MODEL))?;
+        fs::remove_dir(stage)?;
     }
     Ok(true)
 }
@@ -364,9 +397,7 @@ fn extract_runtime(archive: &Path, runtime: &Path) -> Result<()> {
         let Ok(path) = source.strip_prefix(RUNTIME_NAME) else {
             continue;
         };
-        if !(path.starts_with("lib") || path == Path::new("include/sherpa-onnx/c-api/c-api.h"))
-            || entry.header().entry_type().is_dir()
-        {
+        if !path.starts_with("lib") || entry.header().entry_type().is_dir() {
             continue;
         }
         ensure!(
@@ -376,6 +407,9 @@ fn extract_runtime(archive: &Path, runtime: &Path) -> Result<()> {
                     .all(|component| matches!(component, Component::Normal(_))),
             "Unsafe speech runtime archive entry"
         );
+        if !RUNTIME_LIBRARIES.iter().any(|name| path == Path::new(name)) {
+            continue;
+        }
         let target = runtime.join(path);
         fs::create_dir_all(target.parent().context("Missing runtime directory")?)?;
         io::copy(&mut entry, &mut File::create_new(target)?)?;
@@ -470,11 +504,16 @@ fn worker_differs(shipped: &Path, installed: &Path) -> bool {
     matches!((fs::read(shipped), fs::read(installed)), (Ok(shipped), Ok(installed)) if shipped != installed)
 }
 
+fn four_bit_bytes(specification: &ModelSpec) -> u64 {
+    specification.with_encoder(rebuild::FOUR_BIT_MODEL_BYTES + rebuild::FOUR_BIT_WEIGHTS_BYTES)
+}
+
 fn wrong_encoder_for_cpu(model: &Path, specification: &ModelSpec, vnni: bool) -> bool {
     specification.name == MODEL_NAME
         && [
             specification.bytes,
             specification.with_encoder(rebuild::SIGNED_BYTES),
+            four_bit_bytes(specification),
             specification.bytes_on(true),
         ]
         .into_iter()
@@ -735,7 +774,10 @@ fn install_from(
     let model_target = models.join(specification.name);
     let reuse_model = model_installed(&model_target, specification);
     let rebuilds = specification.name == MODEL_NAME && rebuild::supported();
-    let upgrades = rebuilds && wrong_encoder_for_cpu(&model_target, specification, true);
+    let outdated = wrong_encoder_for_cpu(&model_target, specification, rebuild::supported());
+    let upgrades = rebuilds
+        && outdated
+        && !model_has_bytes(&model_target, specification, four_bit_bytes(specification));
     let room = if reuse_model {
         0
     } else if upgrades {
@@ -855,10 +897,12 @@ fn install_from(
         return Err(io::Error::last_os_error()).context("Could not flush staged speech files");
     }
     activate(stage, &targets)?;
-    if upgraded {
+    if outdated {
         let previous = models.join(format!("{}.previous", specification.name));
         if !previous.is_symlink() {
-            let _ = fs::remove_file(previous.join(rebuild::MODEL));
+            for name in [rebuild::MODEL, rebuild::WEIGHTS] {
+                let _ = fs::remove_file(previous.join(name));
+            }
         }
     }
     let _ = fs::remove_file(&model_archive);
@@ -1031,7 +1075,7 @@ mod tests {
         fs::create_dir(&downloads).unwrap();
         write_archive(
             &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
-            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+            &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
         );
         let specification = ModelSpec {
             bytes: 4,
@@ -1105,6 +1149,11 @@ mod tests {
         assert!(wrong(true) && wrong(false));
         sized(rebuild::MODEL, 9);
         assert!(!wrong(true) && !wrong(false));
+        sized(rebuild::MODEL, rebuild::FOUR_BIT_MODEL_BYTES);
+        assert!(!wrong(true) && !wrong(false));
+        assert_eq!(model_files(root.path()), QUANTIZED_FILES);
+        sized(rebuild::WEIGHTS, rebuild::FOUR_BIT_WEIGHTS_BYTES);
+        assert!(wrong(true) && wrong(false));
 
         sized(rebuild::MODEL, rebuild::MODEL_BYTES);
         assert!(!wrong(true) && !wrong(false));
@@ -1160,8 +1209,8 @@ mod tests {
         let unified = model_spec("unified").unwrap();
         let megabytes =
             |vnni, cached| (RUNTIME_ROOM + fresh_install_room(&unified, vnni, cached)) / 1_000_000;
-        assert_eq!(megabytes(true, 0), 1_721);
-        assert_eq!(megabytes(true, 501_000_000), 1_220);
+        assert_eq!(megabytes(true, 0), 2_006);
+        assert_eq!(megabytes(true, 501_000_000), 1_505);
         assert_eq!(megabytes(false, 0), 1_343);
         assert_eq!(megabytes(false, 600_000_000), 813);
     }
@@ -1173,7 +1222,7 @@ mod tests {
         fs::create_dir(&downloads).unwrap();
         write_archive(
             &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
-            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+            &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
         );
         let specification = model_spec("unified").unwrap();
         let model = root.path().join("models").join(specification.name);
@@ -1245,7 +1294,12 @@ mod tests {
         fs::create_dir(&downloads).unwrap();
         write_archive(
             &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
-            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+            &[
+                "lib/libonnxruntime.so",
+                "lib/libsherpa-onnx-cxx-api.so",
+                "include/sherpa-onnx/c-api/c-api.h",
+            ]
+            .map(|name| format!("{RUNTIME_NAME}/{name}")),
         );
         let specification = ModelSpec {
             bytes: 4,
@@ -1299,49 +1353,64 @@ mod tests {
             fs::read_to_string(runtime.join("recognizer.version")).unwrap(),
             format!("{NATIVE_VERSION}\n")
         );
-        assert!(runtime.join("lib/libfixture.so").is_file());
+        assert!(runtime.join("lib/libonnxruntime.so").is_file());
+        assert_eq!(fs::read_dir(runtime.join("lib")).unwrap().count(), 1);
+        assert!(!runtime.join("include").exists());
         assert!(!model_archive.exists());
     }
 
     #[test]
-    fn failed_rebuild_keeps_the_working_model() {
-        let root = tempfile::tempdir().unwrap();
-        let downloads = root.path().join("downloads");
-        fs::create_dir(&downloads).unwrap();
-        write_archive(
-            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
-            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+    fn failed_upgrade_keeps_the_working_model() {
+        let four_bit = (
+            rebuild::FOUR_BIT_MODEL_BYTES,
+            rebuild::FOUR_BIT_WEIGHTS_BYTES,
         );
-        let specification = model_spec("unified").unwrap();
-        let model = root.path().join("models").join(specification.name);
-        fs::create_dir_all(&model).unwrap();
-        for (name, bytes) in [
-            (rebuild::MODEL, specification.bytes - 3),
-            ("decoder.int8.onnx", 1),
-            ("joiner.int8.onnx", 1),
-            ("tokens.txt", 1),
-            ("bpe.vocab", 1),
-        ] {
-            let file = File::create(model.join(name)).unwrap();
-            file.set_len(bytes).unwrap();
+        for (model_bytes, weights_bytes) in [(PUBLISHED_ENCODER_BYTES, 0), four_bit] {
+            let root = tempfile::tempdir().unwrap();
+            let downloads = root.path().join("downloads");
+            fs::create_dir(&downloads).unwrap();
+            write_archive(
+                &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+                &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
+            );
+            let specification = model_spec("unified").unwrap();
+            let model = root.path().join("models").join(specification.name);
+            fs::create_dir_all(&model).unwrap();
+            for (name, bytes) in [
+                (rebuild::MODEL, model_bytes),
+                (rebuild::WEIGHTS, weights_bytes),
+                (
+                    "decoder.int8.onnx",
+                    MODEL_BYTES - PUBLISHED_ENCODER_BYTES - 2,
+                ),
+                ("joiner.int8.onnx", 1),
+                ("tokens.txt", 1),
+                ("bpe.vocab", 1),
+            ] {
+                let file = File::create(model.join(name)).unwrap();
+                file.set_len(bytes).unwrap();
+            }
+            let encoder = model.join(rebuild::MODEL);
+            fs::set_permissions(encoder, fs::Permissions::from_mode(0o000)).unwrap();
+            let worker = root.path().join("shipped-worker");
+            build_probe_worker(&worker);
+            let result = install_from(
+                root.path(),
+                &specification,
+                &worker,
+                |url, _, _| {
+                    ensure!(!url.ends_with(specification.archive), "offline");
+                    Ok(())
+                },
+                &|_| {},
+            );
+            assert_eq!(result.is_err(), rebuild::supported() || weights_bytes > 0);
+            assert!(model_has_bytes(
+                &model,
+                &specification,
+                specification.with_encoder(model_bytes + weights_bytes)
+            ));
         }
-        let encoder = model.join(rebuild::MODEL);
-        fs::set_permissions(encoder, fs::Permissions::from_mode(0o000)).unwrap();
-        let worker = root.path().join("shipped-worker");
-        build_probe_worker(&worker);
-        let result = install_from(
-            root.path(),
-            &specification,
-            &worker,
-            |url, _, _| {
-                ensure!(!url.ends_with(specification.archive), "offline");
-                Ok(())
-            },
-            &|_| {},
-        );
-        assert_eq!(result.is_err(), rebuild::supported());
-        assert!(model_has_bytes(&model, &specification, specification.bytes));
-        assert!(!model.join(rebuild::WEIGHTS).exists());
     }
 
     #[test]
@@ -1352,7 +1421,7 @@ mod tests {
         fs::create_dir(&downloads).unwrap();
         write_archive(
             &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
-            &[format!("{RUNTIME_NAME}/lib/libfixture.so")],
+            &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
         );
         let specification = model_spec("unified").unwrap();
         let model = root.path().join("models").join(specification.name);

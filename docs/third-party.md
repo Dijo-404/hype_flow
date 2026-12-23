@@ -33,15 +33,18 @@ The quantized export comes from the official [sherpa-onnx ASR model release](htt
 - Installed model files: **663,043,117 bytes** total (663 MB decimal, approximately 632 MiB).
 - Encoder: 654,040,552 bytes; decoder: 7,257,753 bytes; joiner: 1,735,860 bytes; tokens: 8,952 bytes.
 
-On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder with 4-bit weights from the verified archive, using `assets/unified-encoder.recipe.bz2`. It writes `encoder.int8.onnx` (1,052,441 bytes) and `encoder.weights` (368,443,392 bytes), and checks both, one after the other, against SHA-256 `468726c0872410f258970fb35ce157020fb82887599ec77b59685a3ccbb66968`. The arithmetic is the same on every CPU and thread count. Other CPUs keep the published file. `tools/rebuild-encoder.py` writes the recipe:
+On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder from the verified archive, using `assets/unified-encoder.recipe.bz2`. It writes `encoder.int8.onnx` (925,568 bytes) and `encoder.weights` (653,524,992 bytes), and checks both, one after the other, against SHA-256 `3cdfa2340279c11a004a40bdc83362a329afeda51165d6f632a95f7144db6369`. Other CPUs keep the published file, because signed INT8 weights lose accuracy there. `tools/rebuild-encoder.py` writes the recipe:
 
-- The 217 matrix products and 48 pointwise convolutions use `MatMulNBits`: 4-bit symmetric weights in blocks of 128, computed from the published INT8 weights. For each block, setup tries 16 scales and keeps the one with the lowest weighted error.
+- The 217 matrix products and 48 pointwise convolutions keep the published INT8 weights, moved from uint8 to int8 for the VNNI kernels. The query, key and value products of each layer share one quantized input.
+- The padding masks are gone. They are always true for one recording that fills the whole input, which is how the worker calls the model.
+- The convolution modules stay channel-last, so each needs two transposes instead of six.
+- The 120 layer normalizations use `InstanceNormalization`, `Mul` and `Add`, because ONNX Runtime 1.28.2 has no vector code for `LayerNormalization` on x86. Unlike the edits above, this changes the output slightly: by about 0.004 on average and at most 0.26, on values up to about 3, over 12 clips of 13 to 15 s.
 - The 24 depthwise and 5 subsampling convolutions use the original float32 weights. Upstream makes the same change for [Parakeet TDT v3](https://github.com/k2-fsa/sherpa-onnx/pull/4510) and [Ultra](https://github.com/k2-fsa/sherpa-onnx/pull/4179). The recipe embeds these weights from the [float export](https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-non-streaming) at revision `e69c9fb5322532e9995b116b6f1e4b34ab0c4b13`. They remain under the [NVIDIA Open Model License](licenses/nvidia-open-model.txt). Ship that file and [NOTICE](../NOTICE) with any copy of the recipe or the `hype-flow` binary.
 - Weights and the positional table stay in `encoder.weights`, which ONNX Runtime maps from disk. Setup also writes `setup-session.cfg` in the model folder to turn off the memory arena. The app uses it while `provider = "cpu"`; a `provider = "cpu:<file>"` setting takes priority.
 
-Setup upgrades a published encoder, or the 654,756,023-byte signed INT8 encoder of earlier builds, without a download. It checks free disk space first, replaces the model only after the checksum passes, then deletes the old encoder.
+Setup upgrades a published encoder, or the 654,756,023-byte signed INT8 encoder of earlier builds, without a download. The 4-bit encoder of earlier builds has lost the INT8 weights, so replacing it downloads the 501 MB archive again. Setup checks free disk space first, replaces the model only after the checksum passes, then deletes the old encoder. If the download fails, the old model files are kept, but this version does not dictate until setup succeeds, because it needs the new speech worker.
 
-Vocabulary support additionally downloads a 251,056-byte [SentencePiece tokenizer](https://huggingface.co/eschmidbauer/parakeet-unified-en-0.6b-onnx/blob/7a16ff98b72e5b0beba6f182a5357c704d977b15/onnx_int8/tokenizer.model) from the community ONNX export at revision `7a16ff98b72e5b0beba6f182a5357c704d977b15`. Its SHA-256 is `07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9`. Setup verifies the checksum and checks its complete piece inventory against the installed `tokens.txt`, excluding the transducer blank. A bounded protobuf reader extracts the original SentencePiece scores into a 9,961-byte `bpe.vocab`. Total installed model files remain below 1 GB at **663,053,078 bytes**, or **378,508,359 bytes** with the rebuilt encoder; the tokenizer download stays in the setup cache. The resource comes from the same Parakeet model family; governing model terms remain linked above.
+Vocabulary support additionally downloads a 251,056-byte [SentencePiece tokenizer](https://huggingface.co/eschmidbauer/parakeet-unified-en-0.6b-onnx/blob/7a16ff98b72e5b0beba6f182a5357c704d977b15/onnx_int8/tokenizer.model) from the community ONNX export at revision `7a16ff98b72e5b0beba6f182a5357c704d977b15`. Its SHA-256 is `07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9`. Setup verifies the checksum and checks its complete piece inventory against the installed `tokens.txt`, excluding the transducer blank. A bounded protobuf reader extracts the original SentencePiece scores into a 9,961-byte `bpe.vocab`. Total installed model files remain below 1 GB at **663,053,078 bytes**, or **663,463,086 bytes** with the rebuilt encoder; the tokenizer download stays in the setup cache. The resource comes from the same Parakeet model family; governing model terms remain linked above.
 
 NVIDIA's reported 5.91% offline WER describes its upstream model evaluation, not a separately established accuracy guarantee for this INT8 export or the user's speech. [Handy's English recommendations](https://models.handy.computer/recommendations/) also select Unified for their English accuracy/speed targets. These support the model choice, not a universal claim that it beats every model on every workload.
 
@@ -58,13 +61,14 @@ Sherpa-onnx's Apache 2.0 license: [licenses/sherpa-onnx.txt](licenses/sherpa-onn
 
 ## Grammar model
 
-**Fix small grammar mistakes** uses [zazzn/og-gector-bert-en](https://huggingface.co/zazzn/og-gector-bert-en) at revision `fbf135d47616fa5063d59b50040d3928aa841646`, an INT8 ONNX edit tagger under the Apache License 2.0. The model itself is unchanged.
+**Fix small grammar mistakes** uses [proofbird/gector-bert-en](https://huggingface.co/proofbird/gector-bert-en) 2.5.0 at revision `354551555cd94befefccfabe3f77abc3a7641ca6`, an edit tagger under the Apache License 2.0.
 
-- Setup downloads `model.int8.onnx` (109,339,023 bytes, SHA-256 `6065fc5d6e10f33f485bc43dd59bda892454e4ed7cf9bd6f7e5e50b4e42b4e4f`), its vocabulary, labels, verb table and NOTICE only after the setting is turned on. `src/setup.rs` pins every checksum.
-- The speech worker runs it through the bundled ONNX Runtime C API. `worker/src/grammar.rs` declares only the API entries it calls, with offsets taken from `onnxruntime_c_api.h` 1.28.2.
-- `src/grammar.rs` holds the fixed list of allowed edits.
+- After the setting is turned on, setup downloads the float `model.onnx` (433,118,060 bytes, SHA-256 `fe80ee10aa344b9aa3ffd8a11e1c8b7bc5fefca79df0e03d1599629b7cb47af3`), its vocabulary, labels, verb table and NOTICE. `src/setup.rs` pins every checksum.
+- Setup turns the float file into `model.int8.onnx` (109,064,963 bytes, SHA-256 `0a3bf00159dc25254221eda9b3eae22046be822a3cc8ada2ecef04e8e8c69e01`) with `assets/grammar.recipe.bz2`, then deletes it and the earlier og-gector-bert-en model. `tools/rebuild-grammar.py` writes the recipe.
+- The speech worker runs the model through the bundled ONNX Runtime C API. `worker/src/grammar.rs` declares only the API entries it calls, with offsets taken from `onnxruntime_c_api.h` 1.28.2.
+- `RULES` in `src/grammar.rs` is the fixed list of allowed edits, each with its confidence limit and guards.
 
-The upstream notice is kept in [licenses/og-gector-bert-en.txt](licenses/og-gector-bert-en.txt). The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt).
+The author asks for a visible credit, which the setting and the README carry. The upstream notice is kept in [licenses/gector-bert-en.txt](licenses/gector-bert-en.txt). The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt).
 
 ## Handy and earlier Whisper backend
 

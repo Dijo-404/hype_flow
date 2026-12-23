@@ -141,7 +141,8 @@ impl Replacements {
             return Ok(None);
         };
         if learned {
-            pattern = format!(r"(?<![/@\\.]){pattern}(?![/@\\]|\.{WORD}|[^“”\n]*”)");
+            let words = pattern.replace(SPACE, r"[ \t]");
+            pattern = format!(r"(?<![/@\\.]){words}(?![/@\\]|\.{WORD}|[^“”\n]*”)");
         }
         Ok(Some(Self {
             pattern: FancyRegex::new(&pattern)?,
@@ -158,7 +159,10 @@ impl Replacements {
                 .get(key.as_str())
                 .map_or(matched, String::as_str);
             let before = output.trim_end_matches(' ');
-            if self.learned
+            let same_start = value
+                .split_once(' ')
+                .is_some_and(|(first, _)| key.starts_with(&format!("{first} ")));
+            if (self.learned || same_start)
                 && (before.is_empty() || before.ends_with(['.', '!', '?', '\n']))
                 && matched.starts_with(char::is_uppercase)
                 && !value.contains(char::is_uppercase)
@@ -249,6 +253,11 @@ struct FuzzyKey<'a> {
 
 pub(crate) fn is_common_word(word: &str) -> bool {
     COMMON_WORDS.contains(word.to_lowercase().as_str())
+}
+
+pub(crate) fn is_small_word(word: &str) -> bool {
+    let words = include_str!("../assets/common_words.txt").lines();
+    words.take(300).any(|small| small == word)
 }
 
 fn fuzzy_keys(vocabulary: &[(String, String)]) -> Vec<FuzzyKey<'_>> {
@@ -815,6 +824,31 @@ mod product_tests {
         values.auto_correct = false;
         assert_eq!(process("kubernetes", &values).unwrap(), "kubernetes");
     }
+    #[test]
+    fn a_corrected_phrase_keeps_its_sentence_capital() {
+        let values = Config {
+            corrections:
+                "grammar collection => grammar correction\nopen ai => OpenAI\nnear e => niri".into(),
+            ..Config::default()
+        };
+        for (text, wanted) in [
+            ("Grammar collection works.", "Grammar correction works."),
+            (
+                "It works. Grammar collection too.",
+                "It works. Grammar correction too.",
+            ),
+            (
+                "The grammar collection works.",
+                "The grammar correction works.",
+            ),
+            ("Near E works.", "niri works."),
+            ("Open AI works.", "OpenAI works."),
+            ("My stamp collection grew.", "My stamp collection grew."),
+        ] {
+            assert_eq!(process(text, &values).unwrap(), wanted);
+        }
+    }
+
     #[test]
     fn learned_rules_follow_user_rules_and_keep_protected_text() {
         let values = Config {

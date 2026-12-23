@@ -120,12 +120,23 @@ The [CTC preroll result](public/ctc/preroll.json) uses the same
 manifest and worker. It scored 8.06% Whisper WER at 256 ms p95 and 474 MB peak
 worker RSS after normalizing digital leading silence.
 
-The 4-bit Unified encoder that setup now builds (see [third-party.md](../third-party.md))
-made 58 Whisper errors on 40 public clips, against 59 for the signed INT8 encoder below.
-Peak worker RSS on a 15 s clip fell from 1,077 to 551 MiB. Its median decode on five clips
-was 1.4 to 1.7 times slower on a busy Core Ultra 9 185H with four threads.
+The Unified encoder that setup now builds (see [third-party.md](../third-party.md)) replaces
+a 4-bit one. With gain and vocabulary fixes on, Whisper errors went from 408 to 398 on 350
+public clips (7,198 words), from 539 to 532 on 260 clips with room noise (5,078 words), and
+from 255 to 248 on 72 clips made very quiet (1,261 words). Read these as no loss, not as a
+proven gain. A review on 834 clips (the same 260 and 72, another 350 public clips, and 152
+clips cut at the piece limit) counted 1,474 Whisper errors in the recognizer's own text
+before and 1,457 after. On the 152 cut clips alone (5,249 words), with the grammar check
+off, errors went from 321 to 326. In five interleaved runs of ten clips with four threads on a busy Core Ultra 9
+185H, the sum of the fastest decodes was 0.49 to 0.69 times the 4-bit one, and CPU time 0.74
+to 0.83 times. In one run of six clips with one thread, CPU time was 0.45 times. Peak worker
+RSS on a 15 s clip rose from 708 to 812–877 MiB with the earlier grammar model on, and was
+737 MiB without it. With the current grammar model it peaked at 824 to 870 MiB in 13
+runs of one 15 s piece, and at 720 to 733 MiB with the check off; [status.md](../status.md)
+gives the whole-app figures and the effect of the service memory limits. The weights file is larger, so when the model is not in the disk cache the worker
+took 0.3 to 1 s longer to start (medians of four interleaved runs on the same busy host).
 
-The earlier signed INT8 rebuild scored 1,740
+The first signed INT8 rebuild scored 1,740
 Whisper errors on the same 1,400 clips with gain on, against 1,782 for the
 [published encoder](public/gain.json): 6.11% and 6.26% micro WER. In an interleaved
 run of 14 clips with four threads on a Core Ultra 9 185H, the minimum of three decodes

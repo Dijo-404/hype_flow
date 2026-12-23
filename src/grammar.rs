@@ -3,69 +3,196 @@ use crate::config::Config;
 use crate::vocabulary::terms;
 use anyhow::Result;
 use fancy_regex::Regex as FancyRegex;
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use serde_json::Value;
 use std::sync::LazyLock;
 
-const PAIRS: [[&str; 2]; 6] = [
-    ["a", "an"],
-    ["is", "are"],
-    ["was", "were"],
-    ["has", "have"],
-    ["do", "does"],
-    ["need", "needs"],
-];
-
-static TAKES_A: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s+(?:[bcdgjkpqtuvwyz]|[fhlmnrs][aeiou]\w\w)").unwrap());
-static TAKES_AN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s+(?:[aeio][a-z]|u[np]|hour|hon|heir|[AFHILMNORSX][A-Z]|E[A-TV-Z])").unwrap()
-});
-static BASE_VERB_FOLLOWS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b(?:(?:every|some|any|no)(?:body|one)|no one|rather \w+|aircraft|species|series)\s+$",
-        r"|\b(?:see|watch|hear|let|make|help)\b.* and (?:\w+ )?\w+\s+$",
-    ))
-    .unwrap()
-});
-static PAST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b(?:yesterday|ago|last (?:time|night|week|weekend|month|year|",
-        r"spring|summer|fall|winter|\w+day))\b",
-    ))
-    .unwrap()
-});
-static NAME_LIKE_A_PLURAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b\p{Lu}\w*s\s+$").unwrap());
-
-type Edit = (usize, usize, String, String);
-
-fn allowed(old: &str, new: &str, label: &str) -> bool {
-    let plain = |word: &str| word.bytes().all(|byte| byte.is_ascii_lowercase());
-    let verb = label.starts_with("$TRANSFORM_VERB_") && !matches!(old, "mine" | "second");
-    plain(old)
-        && plain(new)
-        && (verb
-            || PAIRS
-                .iter()
-                .any(|pair| *pair == [old, new] || *pair == [new, old]))
+macro_rules! contexts {
+    ($($name:ident: $($part:literal)+;)+) => {
+        $(static $name: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(concat!($($part),+)).unwrap());)+
+    };
 }
 
-fn fits(text: &str, start: usize, end: usize, new: &str, label: &str) -> bool {
+contexts! {
+    TAKES_A: r">\s+(?:[bcdgjkpqtuvwyz]|[fhlmnrs][aeiou]\w\w|new\b|"
+        r"s[chklmnpqtw]\w*[aeiou]\w|f[lr][aeiou]\w)";
+    TAKES_AN: r">\s+(?:[aeio][a-z]|u[np]|hour|hon|heir|[AFHILMNORSX][A-Z]|E[A-TV-Z])";
+    BEFORE_PUNCTUATION: r">\s*(?:[^\s\w]|$)";
+    TAKES_TO: r"(?i)\b(?:need|want|have|has|had|going|go|goes|went|like|try|trying|used|able|"
+        r"come|came|get|got|back)\s+<";
+    COMPARED: r"(?i)>\s+(?:usual|ever|expected)\b|>\s+(?:me|him|her|us|them|you|others|before|"
+        r"nothing|mine|yours|hers|ours|theirs|last \w+|"
+        r"(?:i|you|he|she|it|we|they)\s+(?:do|does|did|expected|thought|hoped|planned|wanted))"
+        r"\s*(?:[^\s\w]|$)|(?:\b(?:am|is|are)|'(?:m|s|re))\s.*<then>\s+"
+        r"(?:my|your|his|her|its|our|their|the|an?|this|that)\s+(?:(?:\w+\s+){0,2}ones?|\w+)"
+        r"\s*(?:[^\s\w]|$)";
+    TO_MUCH: r"(?i)\b(?:got|came|down|used)\s+<to>\s+(?:much|many)\b";
+    NO_EFFECT: r"(?i)\b(?:no|the|an|actual)\s+<affect>\s+(?:on|of)\b";
+    WRITE_ACCESS: r"(?i)<write>\s+(?:access|permissions?)\b";
+    QUANTITY: r"(?i)\b(?:two|three|four|five|six|seven|eight|nine|ten|\w+teen|\w+ty|hundred|"
+        r"thousand|\d+|many|several|few|these|those|both|all|couple of|lots? of|one of \w+|"
+        r"different|some)\s+(?:[\w-]+\s+){0,2}<";
+    ONE: r"(?i)\b(?:each|every|this|that|a|an|one)\s+<";
+    BOTH_AND: r"(?i)\bboth\s.*>\s+and\b";
+    USE_TO: r"<use> to ";
+    PERSON_BE: r"(?i)\b(?:(?:i|you|he|she|we|they|who)\s+(?:am|is|are|(?:has|have|had)\s+been|"
+        r"(?:will|would|should)\s+be)|i'm|you're|he's|she's|we're|they're|(?:i|we|you|they)'ve been)"
+        r"\s+(?:(?:not|just|still|also|really|now|currently|already)\s+)?<";
+    BE: r"(?i)\b(?:am|is|are|was|were|be|been|'m|'re|'s)\s+(?:\w+\s+)?<";
+    EVERYONE: r"(?i)\b(?:(?:every|some|any|no)(?:body|one)|no one)\s+<";
+    BASE_VERB: r"(?i)\b(?:(?:every|some|any|no)(?:body|one)|no one|rather \w+|aircraft|species|"
+        r"series)\s+<|\b(?:see|watch|hear|let|make|help)\b.* and (?:\w+ )?\w+\s+<";
+    ASKED: r"(?i)\b(?:(?:important|essential|vital|crucial|necessary|demand\w*|request\w*|"
+        r"propos\w*|require\w*|ask\w*) that|(?:suggest|recommend|insist)\w*(?: that)?)\s+"
+        r"(?:[\w']+\s+){1,3}<";
+    AND_NAME: r"\band (?:\w+ )?\p{Lu}\w*\s+<";
+    NAME_LIKE_A_PLURAL: r"\b(?:\p{Lu}\w*s|(?i:pandas|rails|(?:google|apple) \w+s|microsoft teams|github actions))\s+<";
+    PAST: r"(?i)\b(?:yesterday|ago|last (?:time|night|week|weekend|month|year|"
+        r"spring|summer|fall|winter|\w+day))\b";
+    THAT_IS: r"(?i)\bthat\s+<is>";
+    CUT_OFF: r"(?i)^\s*<(?:are|is)>\s+what\b";
+    AFTER_PREPOSITION: r"(?i)\b(?:before|after|on|upon|at|during|for|by)\s+<";
+    YEAR: r"(?i)\b(?:\w+teen|twenty)\s+(?:ten|eleven|twelve|\w+teen|\w+ty)(?:[\s-]\w+)?\s+<";
+    ROLE: r"(?i)<(?:lead|support|cover|point)>\s+(?:on|for|of|at|in|this)\b|<go>\s+for\b";
+    CLAUSE: r"(?i)(?:[,;]|\b(?:and|but|because|so|when|while|if|that|who|which)\b).*<";
+}
+
+type Contexts = &'static [&'static LazyLock<Regex>];
+
+const SINGULAR: Contexts = &[&AND_NAME, &ASKED, &BASE_VERB, &PAST];
+const PLURAL: Contexts = &[&ASKED, &NAME_LIKE_A_PLURAL];
+
+const RULES: &[(&str, f32, Contexts, Contexts)] = &[
+    ("^a an ", 0.95, &[&TAKES_AN], &[]),
+    ("^an a ", 0.95, &[&TAKES_A], &[]),
+    ("(?i)^[a-z]+n't [a-z]+n't ", 0.5, &[], &[]),
+    ("^of have ", 0.9, &[], &[]),
+    ("^(?:done did|did done) ", 0.9, &[], &[]),
+    ("^(?:much many|many much) ", 0.97, &[], &[]),
+    ("(?i)^too to ", 0.6, &[&TAKES_TO], &[&BEFORE_PUNCTUATION]),
+    ("(?i)^then than ", 0.6, &[&COMPARED], &[]),
+    ("(?i)^to too ", 0.6, &[], &[&TO_MUCH, &BEFORE_PUNCTUATION]),
+    ("(?i)^affect effect ", 0.6, &[&NO_EFFECT], &[]),
+    ("(?i)^it's its ", 0.99, &[], &[]),
+    (
+        concat!(
+            "(?i)^(?:(?:their|there|they're) (?:their|there|they're)|your you're|you're your|",
+            "its it's|than then|loose lose|lose loose|effect affect|",
+            "were where|where were|know no|no know|now know|here hear|hear here|",
+            "weather whether|whether weather|right write|through threw|",
+            "threw through|accept except|except accept|peace piece|piece peace|",
+            "who's whose|whose who's|though thought|thought though) ",
+        ),
+        0.6,
+        &[],
+        &[&BEFORE_PUNCTUATION],
+    ),
+    (
+        "(?i)^are is ",
+        0.985,
+        &[],
+        &[&AND_NAME, &ASKED, &BASE_VERB, &PAST, &CUT_OFF],
+    ),
+    (
+        "(?i)^is are ",
+        0.985,
+        &[],
+        &[&ASKED, &NAME_LIKE_A_PLURAL, &THAT_IS, &CUT_OFF],
+    ),
+    ("(?i)^(?:am is|have has|do does) ", 0.97, &[], SINGULAR),
+    (
+        "(?i)^were was ",
+        0.97,
+        &[],
+        &[&AND_NAME, &ASKED, &BASE_VERB],
+    ),
+    (
+        "(?i)^(?:am are|was were|has have|does do) ",
+        0.97,
+        &[],
+        PLURAL,
+    ),
+    ("(?i)^(?:is|are) am ", 0.97, &[], &[&ASKED]),
+    (
+        r"^[a-z].*\$TRANSFORM_(?:VERB_VB_VBZ|SUF__s|SUF__es|SUF_y_ies)$",
+        0.8,
+        &[&QUANTITY],
+        &[&BOTH_AND, &USE_TO, &YEAR],
+    ),
+    (
+        r"^[a-z].*\$PAST$",
+        0.97,
+        &[&PAST],
+        &[&QUANTITY, &BOTH_AND, &USE_TO, &CLAUSE, &BASE_VERB],
+    ),
+    (
+        r"^(?:know|want|need) .*\$TRANSFORM_VERB_VB_VBZ$",
+        0.97,
+        &[&EVERYONE],
+        &[&BOTH_AND, &ASKED, &PAST],
+    ),
+    (
+        r"^[a-z].*\$TRANSFORM_VERB_VB_VBZ$",
+        0.97,
+        &[],
+        &[&BOTH_AND, &USE_TO, &AND_NAME, &ASKED, &BASE_VERB, &PAST],
+    ),
+    (
+        r"^[a-z].*\$TRANSFORM_(?:VERB_VBZ_VB|SUF_s_|SUF_es_|SUF_ies_y)$",
+        0.9,
+        &[&ONE],
+        &[],
+    ),
+    (
+        concat!(
+            "^(?:informations|equipments|furnitures|researches|advices|feedbacks|homeworks|",
+            "softwares|knowledges|luggages|staffs|evidences|sceneries|jewelries) ",
+            r".*\$TRANSFORM_(?:VERB_VBZ_VB|SUF_s_|SUF_es_|SUF_ies_y)$",
+        ),
+        0.9,
+        &[],
+        &[],
+    ),
+    (r"^[a-z].*\$TRANSFORM_VERB_VBZ_VB$", 0.99, &[], PLURAL),
+    (r"^[a-z].*_VBG$", 0.9, &[&PERSON_BE], &[&ROLE]),
+    (r"^[a-z].*_VBG$", 0.9, &[], &[&BE, &AFTER_PREPOSITION]),
+    (r"^[a-z].*\$TRANSFORM_VERB_", 0.9, &[], &[&WRITE_ACCESS]),
+];
+static EDITS: LazyLock<RegexSet> =
+    LazyLock::new(|| RegexSet::new(RULES.iter().map(|rule| rule.0)).unwrap());
+
+type Edit = (usize, usize, String, String, f32);
+
+fn allowed(text: &str, (start, end, new, label, confidence): &Edit) -> bool {
     let stops = ['.', '!', '?', '\n'];
-    let before = text[..start].rsplit(stops).next().unwrap_or_default();
-    let after = text[end..].split(stops).next().unwrap_or_default();
-    let singular =
-        label == "$TRANSFORM_VERB_VB_VBZ" || matches!(new, "is" | "was" | "has" | "does" | "needs");
-    let plural =
-        label == "$TRANSFORM_VERB_VBZ_VB" || matches!(new, "are" | "were" | "have" | "do" | "need");
-    let past = PAST.is_match(before) || PAST.is_match(after);
-    match new {
-        "a" => TAKES_A.is_match(after),
-        "an" => TAKES_AN.is_match(after),
-        _ if singular => !BASE_VERB_FOLLOWS.is_match(before) && (new == "was" || !past),
-        _ => !plural || !NAME_LIKE_A_PLURAL.is_match(before),
-    }
+    let old = &text[*start..*end];
+    let before = text[..*start].rsplit(stops).next().unwrap_or_default();
+    let after = text[*end..].split(stops).next().unwrap_or_default();
+    let context = format!("{before}<{old}>{after}");
+    let found = |contexts: Contexts| {
+        contexts
+            .iter()
+            .filter(|part| part.is_match(&context))
+            .count()
+    };
+    let capital = |word: &str| word.starts_with(char::is_uppercase);
+
+    capital(old) == capital(new)
+        && (!capital(old) || before.trim().is_empty())
+        && [old, new].iter().all(|word| {
+            word.bytes()
+                .skip(1)
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')
+        })
+        && !matches!(old, "mine" | "second" | "agree" | "masters")
+        && (old, new.as_str()) != ("live", "living")
+        && EDITS
+            .matches(&format!("{old} {new} {label}"))
+            .iter()
+            .map(|index| RULES[index])
+            .find(|(_, _, only, _)| found(only) == only.len())
+            .is_some_and(|(_, limit, _, never)| *confidence >= limit && found(never) == 0)
 }
 
 fn stands_alone(text: &str, start: usize, end: usize) -> bool {
@@ -85,7 +212,10 @@ pub(crate) fn apply(
 ) -> Result<String> {
     let edits: Vec<Edit> = serde_json::from_value(response["edits"].take())?;
     let mut result = text.to_owned();
-    if edits.is_empty() {
+    let same_or_later = |(start, end, ..): &Edit, (next, last, ..): &Edit| {
+        end <= next || (start, end) == (next, last)
+    };
+    if edits.is_empty() || !edits.is_sorted_by(same_or_later) {
         return Ok(result);
     }
     let mut phrases = terms(&values.prompt)?;
@@ -104,11 +234,13 @@ pub(crate) fn apply(
     for found in PROTECTED.find_iter(text).chain(own.find_iter(text)) {
         protected.push(found?.range());
     }
-    for (start, end, new, label) in edits.iter().rev() {
-        if let Some(old) = text.get(*start..*end)
-            && allowed(old, new, label)
+    let mut applied = usize::MAX;
+    for edit in edits.iter().rev() {
+        let (start, end, new, ..) = edit;
+        if *start != applied
+            && text.get(*start..*end).is_some()
             && stands_alone(text, *start, *end)
-            && fits(text, *start, *end, new, label)
+            && allowed(text, edit)
             && !protected.iter().any(|range| {
                 let article = matches!(new.as_str(), "a" | "an");
                 let next = text[*end..].trim_start();
@@ -121,6 +253,7 @@ pub(crate) fn apply(
             })
         {
             result.replace_range(*start..*end, new);
+            applied = *start;
         }
     }
     Ok(result)
@@ -137,7 +270,7 @@ mod tests {
             .map(|(old, new, label)| {
                 let end = text.find(old).unwrap() + old.len();
                 let word = old.split(' ').next_back().unwrap();
-                json!([end - word.len(), end, new, label])
+                json!([end - word.len(), end, new, label, 1.0])
             })
             .collect();
         apply(
@@ -153,40 +286,23 @@ mod tests {
     fn small_grammar_edits_apply_and_everything_else_is_refused() {
         let values = Config::default();
         let verb = "$TRANSFORM_VERB_VB_VBZ";
+        let text = "He go home, and they was a hour late.";
+        let mut changes = [
+            ("go", "goes", verb),
+            ("was", "were", "$REPLACE_were"),
+            ("was a", "an", "$REPLACE_an"),
+        ];
         assert_eq!(
-            fixed(
-                "He go home, and they was a hour late.",
-                &[
-                    ("go", "goes", verb),
-                    ("was", "were", "$REPLACE_were"),
-                    ("was a", "an", "$REPLACE_an"),
-                ],
-                &values
-            ),
+            fixed(text, &changes, &values),
             "He goes home, and they were an hour late."
         );
+        changes.reverse();
+        assert_eq!(fixed(text, &changes, &values), text);
+        let twice = [("was", "were", "$REPLACE_were"); 2];
+        assert_eq!(fixed("They was late.", &twice, &values), "They were late.");
         for (text, old, new, label) in [
-            ("There house is big.", "There", "Their", "$REPLACE_Their"),
-            (
-                "Your late for work.",
-                "Your",
-                "You're",
-                "$TRANSFORM_SUF_r_'re",
-            ),
             ("I saw them there.", "them", "they", "$REPLACE_they"),
-            (
-                "I saw two amendment there.",
-                "amendment",
-                "amendments",
-                "$TRANSFORM_SUF__s",
-            ),
             ("She really really go.", "really", "", "$DELETE"),
-            (
-                "He don't like it.",
-                "don't",
-                "doesn't",
-                "$TRANSFORM_VERB_VB_VBZ",
-            ),
             ("Go to Go now.", "Go", "Goes", verb),
             ("That is mine now.", "mine", "mines", verb),
             ("Call foo.run now please.", "run", "runs", verb),
@@ -199,6 +315,143 @@ mod tests {
         ] {
             assert_eq!(fixed(text, &[(old, new, label)], &values), text);
         }
+    }
+
+    #[test]
+    fn each_class_of_mistake_is_fixed_only_where_its_guards_allow() {
+        let (add, drop) = ("$TRANSFORM_SUF__s", "$TRANSFORM_SUF_s_");
+        let (verb, plain) = ("$TRANSFORM_VERB_VB_VBZ", "$TRANSFORM_VERB_VBZ_VB");
+        let (done, going) = ("$TRANSFORM_VERB_VBD_VBN", "$TRANSFORM_VERB_VB_VBG");
+        for (text, old, new, label, fixes) in [
+            ("There house is big.", "There", "Their", "", true),
+            ("Go to There house.", "There", "Their", "", false),
+            ("ITS a bug.", "ITS", "It's", "", false),
+            ("He don't like it.", "don't", "doesn't", "", true),
+            ("I should of gone.", "of", "have", "", true),
+            ("I need too go.", "too", "to", "", true),
+            ("I will too go.", "too", "to", "", false),
+            ("I want some too.", "too", "to", "", false),
+            ("It is bigger then mine.", "then", "than", "", true),
+            ("We did it then.", "then", "than", "", false),
+            ("It took longer then I expected.", "then", "than", "", true),
+            ("It is cheaper then the old one.", "then", "than", "", true),
+            ("Run it once more then stop.", "then", "than", "", false),
+            ("Do it once more then I will go.", "then", "than", "", false),
+            (
+                "It is warmer then the rain comes.",
+                "then",
+                "than",
+                "",
+                false,
+            ),
+            ("There were to many.", "to", "too", "", true),
+            ("And then send it to.", "to", "too", "", false),
+            ("I know your busy.", "your", "you're", "", true),
+            ("Depending on whether your", "your", "you're", "", false),
+            ("Let me check their.", "their", "there", "", false),
+            ("We came to much later.", "to", "too", "", false),
+            ("It had no affect on us.", "affect", "effect", "", true),
+            ("His affect was calm.", "affect", "effect", "", false),
+            ("The last write wins.", "write", "right", "", false),
+            ("I have write a letter.", "write", "written", done, true),
+            ("I have write access.", "write", "written", done, false),
+            ("We are live now.", "live", "living", going, false),
+            ("I think pandas is slow.", "is", "are", "", false),
+            ("I now that.", "now", "know", "", true),
+            ("I know that.", "know", "now", "", false),
+            ("I saw two dog there.", "dog", "dogs", add, true),
+            ("I saw the dog there.", "dog", "dogs", add, false),
+            ("Both dog and cat ran.", "dog", "dogs", add, false),
+            ("Each users has one.", "users", "user", drop, true),
+            ("The users left.", "users", "user", drop, false),
+            (
+                "The equipments broke.",
+                "equipments",
+                "equipment",
+                drop,
+                true,
+            ),
+            ("They goes home.", "goes", "go", plain, true),
+            ("Everyone know it.", "know", "knows", verb, true),
+            ("They use to go.", "use", "uses", verb, false),
+            ("I have went home.", "went", "gone", done, true),
+            ("I am go home.", "go", "going", going, true),
+            ("It was go home.", "go", "going", going, false),
+            ("We are go for launch.", "go", "going", going, false),
+            ("I am lead on it.", "lead", "leading", going, false),
+            ("I am lead the team.", "lead", "leading", going, true),
+            (
+                "I am support this week.",
+                "support",
+                "supporting",
+                going,
+                false,
+            ),
+            (
+                "It is capable of control it.",
+                "control",
+                "controlling",
+                going,
+                true,
+            ),
+            ("Squash it before merge.", "merge", "merging", going, false),
+            (
+                "Add a hook for commit.",
+                "commit",
+                "committing",
+                going,
+                false,
+            ),
+            ("The twenty twelve plan won.", "plan", "plans", verb, false),
+            ("The twenty two plan won.", "plan", "plans", verb, true),
+            (
+                "Yesterday the server crash.",
+                "crash",
+                "crashed",
+                "$PAST",
+                true,
+            ),
+            ("Now the server crash.", "crash", "crashed", "$PAST", false),
+            ("Yesterday I saw that he go.", "go", "went", "$PAST", false),
+        ] {
+            let want = if fixes {
+                text.replacen(old, new, 1)
+            } else {
+                text.into()
+            };
+            assert_eq!(fixed(text, &[(old, new, label)], &Config::default()), want);
+        }
+    }
+
+    #[test]
+    fn a_verb_gets_one_form_and_only_above_its_limit() {
+        let both = |text: &str, confidence: f32| {
+            let start = text.find("crash").unwrap();
+            let edits = json!([
+                [
+                    start,
+                    start + 5,
+                    "crashes",
+                    "$TRANSFORM_VERB_VB_VBZ",
+                    confidence
+                ],
+                [start, start + 5, "crashed", "$PAST", confidence]
+            ]);
+            apply(text, json!({ "edits": edits }), &Config::default(), vec![]).unwrap()
+        };
+        assert_eq!(
+            both("The server crash now.", 0.98),
+            "The server crashes now."
+        );
+        assert_eq!(both("The server crash now.", 0.96), "The server crash now.");
+        assert_eq!(
+            both("The server crash last week.", 0.98),
+            "The server crashed last week."
+        );
+        assert_eq!(
+            both("Two server crash last week.", 0.98),
+            "Two server crashes last week."
+        );
     }
 
     #[test]
@@ -236,14 +489,24 @@ mod tests {
                 verb,
             ),
             ("The species are endangered.", "are", "is", "$REPLACE_is"),
+            ("Are what we need for it.", "Are", "Is", "$REPLACE_Is"),
             ("The aircraft were grounded.", "were", "was", "$REPLACE_was"),
             ("Teams is down again.", "is", "are", "$REPLACE_are"),
+            (
+                "We share it with stakeholders that is employees.",
+                "is",
+                "are",
+                "$REPLACE_are",
+            ),
             (
                 "Yes, Teams crashes a lot.",
                 "crashes",
                 "crash",
                 "$TRANSFORM_VERB_VBZ_VB",
             ),
+            ("Tom and Sam Smith go home.", "go", "goes", verb),
+            ("We suggest that he go home.", "go", "goes", verb),
+            ("Yesterday both he and she go.", "go", "went", "$PAST"),
             ("She lead the meeting yesterday.", "lead", "leads", verb),
             ("Last week she send it.", "send", "sends", verb),
             (
@@ -297,6 +560,20 @@ mod tests {
                 "was",
                 "$REPLACE_was",
                 "It was bad last week.",
+            ),
+            (
+                "The dogs is loud.",
+                "is",
+                "are",
+                "$REPLACE_are",
+                "The dogs are loud.",
+            ),
+            (
+                "Are the dog ready?",
+                "Are",
+                "Is",
+                "$REPLACE_Is",
+                "Is the dog ready?",
             ),
             (
                 "I left yesterday. He go too.",

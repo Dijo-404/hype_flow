@@ -242,10 +242,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
 
     let temporary = Builder::new().prefix(".hype-flow-").tempdir_in(parent)?;
     let generated = temporary.path().join("bindings.kdl");
-    fs::write(
-        &generated,
-        bindings(&launcher, &keys, values.dictation_mode == "hold")?,
-    )?;
+    let wanted = bindings(&launcher, &keys, values.dictation_mode == "hold")?;
+    let unchanged = included && current_bindings.as_ref() == Some(&wanted);
+    fs::write(&generated, wanted)?;
     let staged_include = format!(
         "include {}",
         serde_json::to_string(path_string(&generated)?)?
@@ -301,7 +300,7 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         fs::copy(&config, backup_copy.path())?;
         backup_copy.persist_noclobber(&backup)?;
     }
-    if current_bindings.is_some() {
+    if current_bindings.is_some() && !unchanged {
         let backup_copy = NamedTempFile::new_in(parent)?;
         fs::copy(&target, backup_copy.path())?;
         backup_copy
@@ -313,7 +312,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         fs::hard_link(&target, &previous)?;
     }
     if included {
-        fs::rename(generated, &target)?;
+        if !unchanged {
+            fs::rename(generated, &target)?;
+        }
     } else {
         let updated = temporary.path().join("config.kdl");
         fs::write(&updated, format!("{original}\n{include}\n"))?;
@@ -390,8 +391,8 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         },
         match (included, current_bindings.is_some()) {
             (false, _) => " A backup of your niri config was saved.",
-            (true, true) => " A backup of your previous shortcuts was saved.",
-            (true, false) => "",
+            (true, true) if !unchanged => " A backup of your previous shortcuts was saved.",
+            (true, _) => "",
         }
     ))
 }

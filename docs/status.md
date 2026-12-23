@@ -1,6 +1,6 @@
 # Accuracy, latency and memory implementation status
 
-Updated: 2026-11-24. This records the implementation of
+Updated: 2026-12-23. This records the implementation of
 [plan.md](plan.md) and
 [comparison.md](comparison.md). The original recommendations
 remain intact; this document distinguishes implemented code, evidence, open gates
@@ -272,21 +272,68 @@ denoising setting enabled.
 
 ## Grammar fixes
 
-`fix_grammar` is off by default. On 1,319 public transcripts (28,322 words) it
-made five edits and moved Whisper-normalized errors from 1,688 to 1,690. On 161
-written sentences with planted mistakes it fully corrected 138 and damaged none.
-On 183 correct sentences it changed one. The rules refuse edits that broke
-correct text in review: “an” before names such as nginx or ssh, commands such as
-“Everybody stay calm”, app names such as Teams, “the species are”, and
-present-tense fixes next to “yesterday” or “last week”.
+`fix_grammar` is off by default. It uses proofbird/gector-bert-en 2.5.0 with the
+rules in `src/grammar.rs`. These results come from the speech worker's own edits:
 
-It adds 113–117 MiB to the worker: 340 to 455 MiB with CTC, and 909 to
-1,026 MiB with Unified, which passes the 1 GB goal.
+| Text                                        | Result                       |
+| ------------------------------------------- | ---------------------------- |
+| 178 held-out sentences with mistakes        | 118 fully corrected          |
+| 255 held-out correct sentences              | none changed                 |
+| 120 tricky correct sentences                | none changed                 |
+| 128 sentences such as “the team are”        | 4 changed                    |
+| 1,319 public transcripts (28,322 words)     | 9 changed, 1 known wrong     |
+| 791 correct sentences aimed at weak spots   | 16 changed                   |
 
-At two to three times CPU capacity, the check took 23 ms at the median, 65 ms at
-p95 and 131 ms at most. The grammar model loads in the background, so it does not
-hold back the first dictation; until it is ready, text is left unchanged. The
-check uses no CPU after its reply. An idle computer has not been measured.
+The sentences with mistakes were written for this test. The previous model and
+rules corrected 46 of the same 178. The last row is not an everyday error rate,
+and the rules were adjusted after an earlier run on it changed 89.
+
+A review on 2026-12-23 added five guards, and the table shows the results after
+them. A sound-alike word is no longer swapped when it is the last word of a
+sentence or of a dictated piece, because a pause in the middle of a sentence left
+“let me check their” as “let me check there”. A word after before, after, on,
+upon, at, during, for or by no longer gets “-ing”, because “before merge” became
+“before merging”. “Are what we need” stays, a noun after a spoken year stays
+singular, and “I am lead on this” and “we are go for launch” stay. The cost is
+that mistakes such as “Put the box over their” and “She is good at solve problems”
+are no longer fixed: three fewer of the 178. On the reviewer's own sentences the
+guards left 156 of 170 mistakes fully corrected, against 157 before, and changed
+none of 520 correct sentences, 1 of 237 tricky ones, and none of 60 cut-off pieces,
+against 1, 11 and 17 before.
+
+Known wrong edits: “Your going first is fine” becomes “You’re going first is
+fine”, and lowercase names that end in “s” can count as plurals, as in “I think
+slack threads is a mess”. When the recognizer drops a word, a swap can look right:
+“in all your born not to remember him” becomes “in all you’re born”. “Then”
+becomes “than” only before words that finish a comparison, so “more then ten”
+stays. “You are write” also stays, because “write” is a common noun in software.
+
+It adds 101 to 114 MiB to the worker at its peak. With the rebuilt Unified encoder,
+the worker peaked at 824 to 870 MiB with the check on, in 13 runs of one 15 s piece
+that is all speech, and at 720 to 733 MiB without it. The peak comes when the
+first piece is decoded while the grammar model is still loading. With 76 MiB for
+the app and 12 MiB for its helpers, the whole app peaks at 912 to 958 MiB, which
+is 0.89 to 0.94 GiB or 0.96 to 1.005 GB, so it has no margin under 1.000 GB. With
+30 s pieces the worker peaked at 909 to 918 MiB and the whole app at about
+1,007 MiB (0.98 GiB, 1.06 GB).
+
+The service limits of `tools/install.sh`, `MemoryHigh=1G` and `MemoryMax=1200M`,
+also count the disk cache. This encoder keeps about 620 MiB of weights in the
+worker's own memory, so its 623 MiB weights file must not stay in the cache of
+the same service. The worker drops the file from the cache while it loads. In a
+test scope with these limits, five interleaved runs each, loading again after an
+unload took 3.4 to 4.9 s, against 5.7 to 9.7 s and about 330 MiB of swap before
+that change; without limits it took 3.2 to 4.4 s. All of it comes from a busy
+computer.
+
+The timings come from the 4-bit encoder that this one replaced: on a computer at
+several times its CPU capacity, the check took 24 ms at the median, 55 ms at p95
+and 77 ms at most, the same as the previous model. It does not start a sentence
+that it expects to finish later than about 100 ms after the check began, and it
+keeps the fixes found by then. The grammar model loads in the background, so it
+does not hold back the first dictation; until it is ready, text is left
+unchanged. The check uses no CPU after its reply. An idle computer has not been
+measured.
 
 ## Follow-through against both plans
 
@@ -295,7 +342,7 @@ check uses no CPU after its reply. An idle computer has not been measured.
 | Step 0, A8     | 9         | Prepared 1,400 public clips, 200 per set, with pinned revision and fixed seed. Added speed, MP3 and Opus transforms, per-set macro WER, confidence counts and a sweep runner. Personal recordings require a supplied corpus.                                            |
 | A1, A3, A4     | 1, 10, 11 | Conservative fuzzy matching and echo filter, plus opt-in confidence gating. Added a reference-hotword sanity gate and keyword/control sweeps. Keep boosting opt-in until it improves recall on representative jargon without hurting controls.                          |
 | A2, L1, M1, M4 | 6, 12     | Bounded pieces release audio after decode. Cancellation discards queued pieces. Typed results preserve total input duration, including skipped silent chunks. Real microphone contention and allocator peak comparisons remain hardware measurements.                   |
-| A5, A6, L3     | 2, 11     | Opt-in capped gain and one energy-gated retry. The harness compares gain, VAD, denoise, thread count, blank penalty, beam paths, piece length and model-local ORT options. Production defaults require larger paired comparisons.                                       |
+| A5, A6, L3     | 2, 11     | Capped gain, on by default, and one opt-in energy-gated retry. The harness compares gain, VAD, denoise, thread count, blank penalty, beam paths, piece length and model-local ORT options. Production defaults require larger paired comparisons.                       |
 | A7             | 13        | Added opt-in number formatting. Every number follows one rule; prose number words and protected spans stay.                                                                                                                                                             |
 | A8             | 9         | Exact invariance remains available and reports punctuation differences. `--word-invariance` separately checks normalized word sequences while recording exact-format differences.                                                                                       |
 | L2             | 15        | Tested the fallback and held-modifier behavior. Live modifier polling needs readable keyboard devices.                                                                                                                                                                  |

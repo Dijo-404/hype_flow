@@ -221,10 +221,10 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     shot("setup-needed");
     home.update("idle", "Ready", true);
     assert_eq!(learned.boosted(), ["niri"]);
-    let remove = button(home.stack.upcast_ref(), "Remove").unwrap();
+    let remove = button(home.stack.upcast_ref(), "Remove for good").unwrap();
     remove.emit_clicked();
     assert!(learned.active().is_empty());
-    assert!(button(home.stack.upcast_ref(), "Remove").is_none());
+    assert!(button(home.stack.upcast_ref(), "Remove for good").is_none());
     let controllers = home.window.observe_controllers();
     let keys = (0..controllers.n_items())
         .find_map(|index| {

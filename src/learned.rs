@@ -14,8 +14,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cleanup::{corrections, distance, edges, is_common_word, key, sound_codes},
+    cleanup::{corrections, distance, edges, is_common_word, is_small_word, key, sound_codes},
     config::{Config, stage_settings},
+    itn::number_words,
     vocabulary::{casefold, split_lines, terms, whitespace},
 };
 
@@ -42,13 +43,27 @@ pub struct Term {
 
 impl Term {
     fn active(&self) -> bool {
-        !self.blocked && self.votes >= WORD_VOTES
+        !self.blocked
+            && self.votes >= WORD_VOTES
+            && (!self.phrase() || self.heard.values().any(|votes| *votes >= WORD_VOTES))
+    }
+
+    fn phrase(&self) -> bool {
+        self.word.contains(' ')
+    }
+
+    fn rule_votes(&self) -> u32 {
+        if self.phrase() {
+            WORD_VOTES
+        } else {
+            RULE_VOTES
+        }
     }
 
     pub fn heard_as(&self) -> Vec<&str> {
         self.heard
             .iter()
-            .filter(|(_, votes)| self.active() && **votes >= RULE_VOTES)
+            .filter(|(_, votes)| self.active() && **votes >= self.rule_votes())
             .map(|(heard, _)| heard.as_str())
             .collect()
     }
@@ -90,6 +105,8 @@ struct Token<'a> {
 struct Fix {
     heard: Vec<String>,
     wanted: String,
+    before: Option<String>,
+    after: Option<String>,
     starts: bool,
     recased: bool,
 }
@@ -227,7 +244,16 @@ fn compare(pasted: &str, copied: &[Token<'_>]) -> Option<Edit> {
                 && old[heard.start - 1].text != copied[wanted.start - 1].text
                 || heard.end < old.len() && old[heard.end].text != copied[wanted.end].text;
             let wanted: Vec<_> = copied[wanted].iter().map(|token| token.text).collect();
+            let beside = |index: usize, joins: bool| {
+                old.get(index)
+                    .filter(|token| joins && token.text.len() > 2 && plain(token.text))
+                    .filter(|token| !is_small_word(&token.key))
+                    .map(|token| token.key.clone())
+            };
+            let after = heard.end < old.len() && !old[heard.end].starts;
             fixes.push(Fix {
+                before: beside(heard.start.wrapping_sub(1), !old[heard.start].starts),
+                after: beside(heard.end, after),
                 heard: old[heard].iter().map(|token| token.key.clone()).collect(),
                 wanted: wanted.join(" "),
                 starts,
@@ -259,6 +285,14 @@ fn inflected(heard: &str, wanted: &str) -> bool {
         })
 }
 
+fn is_form(heard: &str, wanted: &str) -> bool {
+    heard.starts_with(wanted)
+        || heard.ends_with(wanted)
+        || wanted.starts_with(heard)
+        || wanted.ends_with(heard)
+        || inflected(heard, wanted)
+}
+
 fn joined(words: &[String]) -> String {
     words.iter().map(|word| key(word)).collect()
 }
@@ -276,6 +310,52 @@ fn without_neighbours<'a>(mut heard: &'a [String], target: &str) -> &'a [String]
         heard = rest;
     }
     heard
+}
+
+fn plain(word: &str) -> bool {
+    word.bytes().all(|byte| byte.is_ascii_lowercase())
+}
+
+fn phrase_lessons(raw: &str, fix: &Fix) -> Result<Vec<Lesson>> {
+    let ([heard], wanted) = (&fix.heard[..], &fix.wanted) else {
+        return Ok(Vec::new());
+    };
+    let everyday = [heard, wanted].iter().all(|word| {
+        word.len() > 2 && plain(word) && !is_small_word(word) && !number_words().contains(&***word)
+    });
+    let same_start = heard.as_bytes()[0] == wanted.as_bytes().first().copied().unwrap_or_default()
+        || sound_codes(heard) == sound_codes(wanted);
+    if !everyday || !same_start || !sounds_like(heard, wanted) || is_form(heard, wanted) {
+        return Ok(Vec::new());
+    }
+    let english = english_words()?;
+    let listed = |word: &str| is_common_word(word) || english.contains(&format!("\n{word}\n"));
+    if !listed(heard) || !listed(wanted) {
+        return Ok(Vec::new());
+    }
+    let before = fix
+        .before
+        .iter()
+        .map(|word| (format!("{word} {heard}"), format!("{word} {wanted}")));
+    let after = fix
+        .after
+        .iter()
+        .map(|word| (format!("{heard} {word}"), format!("{wanted} {word}")));
+    Ok(before
+        .chain(after)
+        .filter(|(_, word)| word.len() <= 40)
+        .map(|(heard, word)| {
+            let said = raw.contains(&format!(" {heard} "));
+            Lesson {
+                heard,
+                word,
+                alike: true,
+                trusted: true,
+                teaches: said,
+                rule: said,
+            }
+        })
+        .collect())
 }
 
 fn english_words() -> Result<String> {
@@ -306,12 +386,7 @@ fn lesson(raw: &str, fix: &Fix) -> Result<Lesson> {
         wanted.to_lowercase()
     };
     let alike = sounds_like(&heard, &target);
-    let form = words.len() == 1
-        && (heard.starts_with(&target)
-            || heard.ends_with(&target)
-            || target.starts_with(&heard)
-            || target.ends_with(&heard)
-            || inflected(&heard, &target));
+    let form = words.len() == 1 && is_form(&heard, &target);
     let mut teaches = alike
         && !form
         && (3..=40).contains(&wanted.len())
@@ -379,8 +454,12 @@ impl Session {
         let dictation = &mut self.recent[index];
         dictation.taught = true;
         let raw = phrase(&tokens(&dictation.raw));
-        let lessons = edit.fixes.iter().map(|fix| lesson(&raw, fix));
-        Ok(Some((edit.kept, lessons.collect::<Result<_>>()?)))
+        let mut lessons = Vec::new();
+        for fix in &edit.fixes {
+            lessons.push(lesson(&raw, fix)?);
+            lessons.extend(phrase_lessons(&raw, fix)?);
+        }
+        Ok(Some((edit.kept, lessons)))
     }
 
     fn remember(&mut self, raw: &str, pasted: &str) {
@@ -425,9 +504,10 @@ fn learn(terms: &mut Vec<Term>, kept: &str, lessons: Vec<Lesson>, day: u64) {
         };
         if day.saturating_sub(term.last_day) > VOTE_DAYS {
             let active = term.active();
+            let needed = term.rule_votes();
             term.votes *= u32::from(active);
             term.heard
-                .retain(|_, votes| *votes == 0 || active && *votes >= RULE_VOTES);
+                .retain(|_, votes| *votes == 0 || active && *votes >= needed);
         }
         if lesson.trusted {
             term.word = lesson.word;
@@ -529,6 +609,7 @@ impl Learned {
 
     pub fn boosted(&self) -> Vec<String> {
         let mut active = self.active();
+        active.retain(|term| !term.phrase());
         active.truncate(BOOSTED_WORDS);
         active.into_iter().map(|term| term.word).collect()
     }
@@ -1030,6 +1111,132 @@ mod tests {
                 ..Config::default()
             };
             assert_eq!(clean(said, &values, &learned), wanted);
+        }
+    }
+
+    #[test]
+    fn everyday_words_are_learned_only_beside_the_same_word() {
+        let (_directory, learned) = fresh();
+        let said = [
+            "please improve the grammar collection before friday",
+            "we tested grammar collection on the new laptop",
+        ];
+        for text in said {
+            assert!(rules(&learned).is_empty());
+            correct(
+                &learned,
+                text,
+                text,
+                &text.replace("collection", "correction"),
+            );
+        }
+        let rule = ("grammar collection".into(), "grammar correction".into());
+        assert_eq!(rules(&learned), [rule]);
+        assert!(learned.boosted().is_empty());
+        for (text, wanted) in [
+            (
+                "The Grammar collection works.",
+                "The grammar correction works.",
+            ),
+            ("Grammar collection works.", "Grammar correction works."),
+            ("Our stamp collection grew.", "Our stamp collection grew."),
+            (
+                "Check the grammar. Collection is at five.",
+                "Check the grammar. Collection is at five.",
+            ),
+            (
+                "See `grammar collection` here.",
+                "See `grammar collection` here.",
+            ),
+            ("Grammar\ncollection works.", "Grammar\ncollection works."),
+        ] {
+            assert_eq!(clean(text, &Config::default(), &learned), wanted);
+        }
+        let third = "the new grammar connection looks much better now";
+        correct(
+            &learned,
+            third,
+            third,
+            &third.replace("connection", "correction"),
+        );
+        let raw = "they sell a grammar collection for new teachers";
+        let pasted = clean(raw, &Config::default(), &learned);
+        assert!(pasted.contains("grammar correction"));
+        correct(&learned, raw, &pasted, raw);
+        assert!(rules(&learned).is_empty());
+        assert!(learned.active().is_empty());
+        let (_directory, learned) = fresh();
+        for text in said {
+            correct(
+                &learned,
+                text,
+                text,
+                &text.replace("collection", "correction"),
+            );
+        }
+        learned.remove("grammar correction").unwrap();
+        for text in ["his grammar collection helped", "a grammar collection test"] {
+            let text = format!("we think that {text} the whole team");
+            correct(
+                &learned,
+                &text,
+                &text,
+                &text.replace("collection", "correction"),
+            );
+        }
+        assert!(rules(&learned).is_empty());
+    }
+
+    #[test]
+    fn a_neighbour_that_is_small_a_name_changed_or_far_teaches_no_phrase() {
+        for (said, wanted) in [
+            (
+                "we keep the GitHub collection here",
+                "we keep the GitHub correction here",
+            ),
+            (
+                "open the collection for me now",
+                "open the correction for me now",
+            ),
+            (
+                "we check grammar. Collection is done now",
+                "we check grammar. Correction is done now",
+            ),
+            (
+                "we use counterrevolutionary misinterpretations collection for tests",
+                "we use counterrevolutionary misinterpretations correction for tests",
+            ),
+        ] {
+            let (_directory, learned) = fresh();
+            for start in ["yes", "well", "so"] {
+                let (said, wanted) = (format!("{start} {said}"), format!("{start} {wanted}"));
+                correct(&learned, &said, &said, &wanted);
+            }
+            assert!(rules(&learned).is_empty(), "{said}");
+        }
+    }
+
+    #[test]
+    fn everyday_edits_that_are_not_mishearings_teach_no_phrase() {
+        for (from, to) in [
+            ("fifteen", "fifty"),
+            ("increase", "decrease"),
+            ("internal", "external"),
+            ("these", "those"),
+            ("report", "reports"),
+            ("tuesday", "Thursday"),
+            ("large", "huge"),
+        ] {
+            let (_directory, learned) = fresh();
+            for text in [
+                "we saw {} budget changes",
+                "please check {} budget changes",
+                "they want {} budget changes",
+            ] {
+                let said = text.replace("{}", from);
+                correct(&learned, &said, &said, &text.replace("{}", to));
+            }
+            assert!(rules(&learned).is_empty(), "{from} => {to}");
         }
     }
 

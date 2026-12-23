@@ -12,8 +12,8 @@ use libloading::Library;
 
 const API_VERSION: u32 = 28;
 const THREADS: i32 = 2;
-const MAX_TOKENS: usize = 512;
-const CONFIDENCE: f32 = 0.9;
+const MAX_TOKENS: usize = 128;
+const CONFIDENCE: f32 = 0.5;
 const TIME_LIMIT: Duration = Duration::from_millis(150);
 const FLOAT: i32 = 1;
 const INT64: i32 = 7;
@@ -132,14 +132,13 @@ struct Tables {
 
 impl Grammar {
     pub fn load(library: &Path, directory: &Path) -> Result<Self> {
-        let labels: serde_json::Value =
-            serde_json::from_slice(&fs::read(directory.join("labels.json"))?)?;
-        let labels = labels["labels"]
-            .as_array()
-            .context("missing grammar labels")?
-            .iter()
-            .map(|label| label.as_str().unwrap_or_default().to_owned())
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join("config.json"))?)?;
+        let labels: Vec<_> = (0..)
+            .map_while(|index: usize| config["id2label"][index.to_string()].as_str())
+            .map(str::to_owned)
             .collect();
+        ensure!(!labels.is_empty(), "missing grammar labels");
         let vocabulary = fs::read_to_string(directory.join("vocab.txt"))?.leak();
         let vocabulary = vocabulary.lines().zip(0..).collect::<HashMap<_, _>>();
         ensure!(
@@ -191,6 +190,8 @@ impl Grammar {
     pub fn propose(&self, text: &str) -> Result<Vec<serde_json::Value>> {
         let started = Instant::now();
         let mut edits = Vec::new();
+        let mut verbs = None;
+        let mut checked = 0;
         for sentence in sentences(text) {
             if sentence
                 .iter()
@@ -200,22 +201,21 @@ impl Grammar {
             {
                 continue;
             }
-            let tags = self.tags(text, &sentence)?;
-            edits.extend(self.tables.edits(text, &sentence, tags)?);
-            let done = sentence.last().map_or(0, |word| word.end);
-            if too_slow(started.elapsed(), done, text.len()) {
-                return Ok(Vec::new());
+            let (tokens, starts) = self.tables.tokens(text, &sentence);
+            if tokens.len() > MAX_TOKENS {
+                continue;
             }
+            if out_of_time(started.elapsed(), checked, tokens.len()) {
+                break;
+            }
+            checked += tokens.len();
+            let tags = self.tags(tokens, &starts)?;
+            edits.extend(self.tables.edits(text, &sentence, tags, &mut verbs)?);
         }
         Ok(edits)
     }
 
-    fn tags(&self, text: &str, words: &[Range<usize>]) -> Result<Vec<(&str, f32)>> {
-        let (mut tokens, starts) = self.tables.tokens(text, words);
-        if tokens.len() > MAX_TOKENS {
-            return Ok(Vec::new());
-        }
-
+    fn tags(&self, mut tokens: Vec<i64>, starts: &[usize]) -> Result<Vec<(&str, f32)>> {
         let size = self.tables.labels.len();
         let shape = [1, tokens.len() as i64];
         let mut mask = vec![1_i64; tokens.len()];
@@ -256,7 +256,14 @@ impl Tables {
         let mut starts = Vec::new();
         for word in words {
             starts.push(tokens.len());
-            self.pieces(&text[word.clone()].replace('’', "'"), &mut tokens);
+            let word = text[word.clone()].replace('’', "'");
+            let mut rest = word.as_str();
+            while let Some(first) = rest.chars().next() {
+                let end = rest.find(|character: char| !character.is_alphanumeric());
+                let end = end.unwrap_or(rest.len()).max(first.len_utf8());
+                self.pieces(&rest[..end], &mut tokens);
+                rest = &rest[end..];
+            }
         }
         tokens.push(self.vocabulary["[SEP]"]);
         (tokens, starts)
@@ -278,6 +285,7 @@ impl Tables {
         text: &str,
         words: &[Range<usize>],
         tags: Vec<(&str, f32)>,
+        verbs: &mut Option<String>,
     ) -> Result<Vec<serde_json::Value>> {
         let mut edits = Vec::new();
         let mut before = "";
@@ -286,10 +294,21 @@ impl Tables {
             let fits = confidence >= CONFIDENCE && before != "$DELETE";
             before = label;
             if fits
-                && let Some(new) = self.replacement(old, label)?
+                && let Some(new) = self.replacement(old, label, verbs)?
                 && new != old
             {
-                edits.push(serde_json::json!([word.start, word.end, new, label]));
+                let mut edit = |new, label| {
+                    edits.push(serde_json::json!([
+                        word.start, word.end, new, label, confidence
+                    ]));
+                };
+                edit(new, label);
+                if label == "$TRANSFORM_VERB_VB_VBZ"
+                    && let Some(past) = self.verb(old, "VB_VBD", verbs)?
+                    && past != old
+                {
+                    edit(past, "$PAST");
+                }
             }
         }
         Ok(edits)
@@ -315,7 +334,12 @@ impl Tables {
         }
     }
 
-    fn replacement(&self, word: &str, label: &str) -> Result<Option<String>> {
+    fn replacement(
+        &self,
+        word: &str,
+        label: &str,
+        verbs: &mut Option<String>,
+    ) -> Result<Option<String>> {
         if let Some(new) = label.strip_prefix("$REPLACE_") {
             return Ok(Some(new.to_owned()));
         }
@@ -325,19 +349,28 @@ impl Tables {
         {
             return Ok(word.strip_suffix(from).map(|stem| format!("{stem}{to}")));
         }
-        let Some(change) = label.strip_prefix("$TRANSFORM_VERB_") else {
-            return Ok(None);
-        };
-        let verbs = fs::read_to_string(&self.verbs)?;
-        Ok(verbs.lines().find_map(|line| {
-            let line = line.strip_prefix(word)?.strip_prefix('_')?;
-            Some(line.strip_suffix(change)?.strip_suffix(':')?.to_owned())
-        }))
+        match label.strip_prefix("$TRANSFORM_VERB_") {
+            Some(change) => self.verb(word, change, verbs),
+            None => Ok(None),
+        }
+    }
+
+    fn verb(&self, word: &str, change: &str, verbs: &mut Option<String>) -> Result<Option<String>> {
+        if verbs.is_none() {
+            *verbs = Some(fs::read_to_string(&self.verbs)?);
+        }
+        Ok(verbs
+            .iter()
+            .flat_map(|verbs| verbs.lines())
+            .find_map(|line| {
+                let line = line.strip_prefix(word)?.strip_prefix('_')?;
+                Some(line.strip_suffix(change)?.strip_suffix(':')?.to_owned())
+            }))
     }
 }
 
-fn too_slow(spent: Duration, done: usize, total: usize) -> bool {
-    spent > TIME_LIMIT / 3 && spent * total as u32 > TIME_LIMIT * done as u32
+fn out_of_time(spent: Duration, checked: usize, next: usize) -> bool {
+    checked > 0 && spent + spent * next as u32 / checked as u32 > TIME_LIMIT * 2 / 3
 }
 
 fn starts_word(text: &str) -> bool {
@@ -417,7 +450,7 @@ mod tests {
         let verbs = tempfile::NamedTempFile::new().unwrap();
         fs::write(verbs.path(), "go_went:VB_VBD\ngo_goes:VB_VBZ\n").unwrap();
         let tables = Tables {
-            vocabulary: "[UNK] [CLS] [SEP] go ##ing don ##'t in"
+            vocabulary: "[UNK] [CLS] [SEP] go ##ing don ' t in"
                 .split(' ')
                 .zip(0..)
                 .collect(),
@@ -429,7 +462,7 @@ mod tests {
         let text = "going don’t gox in";
         assert_eq!(
             tables.tokens(text, &words(text)),
-            (vec![1, 3, 4, 5, 6, 0, 7, 2], vec![1, 3, 5, 6])
+            (vec![1, 3, 4, 5, 6, 7, 0, 8, 2], vec![1, 3, 6, 7])
         );
 
         assert_eq!(tables.label(&[0.0, 9_f32.ln()]).0, "$DELETE");
@@ -438,26 +471,38 @@ mod tests {
         let text = "he go have";
         let verb = "$TRANSFORM_VERB_VB_VBZ";
         let edits = |tags: [(&str, f32); 3]| {
-            let edits = tables.edits(text, &words(text), tags.into()).unwrap();
+            let edits = tables
+                .edits(text, &words(text), tags.into(), &mut None)
+                .unwrap();
             serde_json::Value::from(edits).to_string()
         };
         assert_eq!(
-            edits([("$KEEP", 1.0), (verb, 0.9), ("$TRANSFORM_SUF_ve_s", 0.99)]),
-            format!(r#"[[3,5,"goes","{verb}"],[6,10,"has","$TRANSFORM_SUF_ve_s"]]"#)
+            edits([("$KEEP", 1.0), (verb, 0.5), ("$TRANSFORM_SUF_ve_s", 0.75)]),
+            format!(
+                r#"[[3,5,"goes","{verb}",0.5],[3,5,"went","$PAST",0.5],[6,10,"has","$TRANSFORM_SUF_ve_s",0.75]]"#
+            )
         );
         assert_eq!(
-            edits([("$KEEP", 1.0), (verb, 0.89), ("$REPLACE_had", 0.95)]),
-            r#"[[6,10,"had","$REPLACE_had"]]"#
+            edits([("$KEEP", 1.0), (verb, 0.49), ("$REPLACE_had", 0.75)]),
+            r#"[[6,10,"had","$REPLACE_had",0.75]]"#
         );
         assert_eq!(edits([("$DELETE", 0.5), (verb, 0.99), (verb, 0.99)]), "[]");
+
+        let mut read = None;
+        tables.verb("go", "VB_VBZ", &mut read).unwrap();
+        drop(verbs);
+        let past = tables.verb("go", "VB_VBD", &mut read).unwrap();
+        assert_eq!(past.as_deref(), Some("went"));
     }
 
     #[test]
-    fn a_check_stops_once_it_will_pass_the_limit() {
-        let slow = |millis, done| too_slow(Duration::from_millis(millis), done, 100);
-        assert!(!slow(49, 1));
-        assert!(slow(60, 30));
-        assert!(!slow(60, 50));
-        assert!(slow(151, 100));
+    fn a_check_stops_before_a_sentence_expected_to_pass_two_thirds_of_the_limit() {
+        let spent = Duration::from_millis;
+        assert!(!out_of_time(spent(101), 0, MAX_TOKENS));
+        assert!(!out_of_time(spent(50), 40, 40));
+        assert!(out_of_time(spent(51), 40, 40));
+        assert!(out_of_time(spent(50), 45, 80));
+        assert!(!out_of_time(spent(100), 40, 0));
+        assert!(out_of_time(spent(101), 40, 0));
     }
 }

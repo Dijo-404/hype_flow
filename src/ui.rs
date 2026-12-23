@@ -219,7 +219,7 @@ fn fix_word(group: &gtk::Box, rules: &gtk::TextBuffer, enabled: &gtk::Switch) {
                 let word = heard.text();
                 let word = word.trim();
                 note.set_text(&if crate::cleanup::is_common_word(word) {
-                    format!("Added. “{word}” is an everyday word, so it will change every time. Save changes to use it.")
+                    format!("Added. “{word}” is an everyday word, so it will change every time. To change it in one phrase only, add the word beside it too, like “grammar collection”. Save changes to use it.")
                 } else {
                     "Added. Save changes to use it. To change or remove it, open Advanced.".into()
                 });
@@ -283,10 +283,10 @@ fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::S
                 format!("Heard as: {}", heard.join(", "))
             };
             let remove = action_button();
-            remove.set_label("Remove");
+            remove.set_label("Remove for good");
             setting(list, &term.word, &detail, &remove);
             remove.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Remove {}",
+                "Remove {} for good",
                 term.word
             ))]);
             let (list, learned) = (list.clone(), learned.clone());
@@ -779,7 +779,7 @@ impl Home {
             (
                 "fix_grammar",
                 "Fix small grammar mistakes",
-                "“He go” becomes “He goes”. Uses about 120 MB more memory while loaded.",
+                "“He don’t” becomes “He doesn’t”. Downloads 440 MB once and uses about 120 MB more memory while loaded. Grammar checking by Proofbird (https://proofbird.app).",
                 &style,
             ),
             (

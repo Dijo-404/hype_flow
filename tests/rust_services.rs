@@ -580,6 +580,7 @@ fn exercise_services(root: &Path) {
             .count()
     };
     assert_eq!(backups("config.kdl.hype-flow-backup-"), 2);
+    assert_eq!(backups("hype-flow.kdl.hype-flow-backup-"), 0);
 
     let mut values = Config {
         dictation_shortcut: "Mod+Ctrl+Space".into(),

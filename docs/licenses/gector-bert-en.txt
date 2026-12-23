@@ -1,0 +1,17 @@
+Proofbird GECToR grammar model (English)
+Copyright 2026 Patrick Andrew Hartnett
+
+This product includes software developed by Patrick Andrew Hartnett for Proofbird
+(https://proofbird.app). Source: https://huggingface.co/proofbird/gector-bert-en
+
+Based on google-bert/bert-base-cased (Apache License 2.0) and the GECToR tagging scheme
+(Omelianchuk et al., 2020; Apache License 2.0).
+
+Fine-tuned on text that includes the proceedings of the European Parliament
+(© European Union, 1996-2011; Europarl, https://www.statmt.org/europarl/),
+reused under the European Parliament's legal notice with the source acknowledged.
+
+Modifications by Hype Flow (Apache-2.0 section 4(b)): setup converts the weights of version 2.5.0
+to INT8 on the user's computer. assets/grammar.recipe.bz2, which is also compiled into the
+hype-flow binary, holds the INT8 graph and its scales. The labels, vocab.txt and
+verb-form-vocab.txt are unchanged.

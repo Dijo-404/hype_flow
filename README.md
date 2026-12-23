@@ -33,7 +33,7 @@ Hype Flow is a native Linux dictation app for niri. Press a shortcut, speak, and
 ### Features
 
 - **Dictate without leaving your app.** The recording capsule keeps focus on your text field. Click it to finish or right-click to cancel.
-- **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the default model takes about 379 MB on disk and about 600 MB of memory while loaded. On other CPUs it takes about 664 MB and 1.2 GB. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
+- **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the default model takes about 664 MB on disk and about 670 MB of memory while loaded, or up to 780 MB while it transcribes. On other CPUs it needs about 1.2 GB of memory. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
 - **Keep your preferred spellings.** Add vocabulary and exact text corrections, filter filler words, and copy the original recognition result whenever you need it.
 - **Work with longer dictation.** Capture up to five minutes. Hype Flow prefers pauses when splitting audio and decodes completed pieces while you speak.
 - **Choose what stays on disk.** Audio stays in memory by default. Enable history or recovery to keep recent recordings for retry.
@@ -110,7 +110,7 @@ Settings, model downloads, backups, and recordings remain in the locations liste
 2. Speak when you hear the start sound.
 3. Press **Alt+Space** again to transcribe and paste. Press **Super+Ctrl+Escape** to cancel.
 
-Setup verifies the model and native runtime before activation. On CPUs with AVX-VNNI or AVX-512 VNNI, it also rebuilds the model's encoder locally with 4-bit weights, which halves its memory but makes decoding about 1.5 times slower. Running `--setup` again upgrades an older install without a download. You can also download the model under **Speech model** and add bindings with **Shortcuts → Set up niri**.
+Setup verifies the model and native runtime before activation. On CPUs with AVX-VNNI or AVX-512 VNNI, it also rebuilds the model's encoder locally, which makes decoding faster and lowers memory use. Running `--setup` again upgrades an older install. An install with the 4-bit encoder of earlier builds downloads the 501 MB model again. Its old files stay on disk until the download passes its check, but dictation is off until setup finishes, because this version needs the new speech worker. You can also download the model under **Speech model** and add bindings with **Shortcuts → Set up niri**.
 
 ## Usage
 
@@ -153,17 +153,17 @@ When a compatible Hype Niri notch is running, it shows recording state and provi
 
 ### Examples
 
-**Correct the way a name is written.** In **Vocabulary → Fix a word**, enter what it typed and what you said. To edit every rule, open **Advanced → Corrections** and add one literal correction per line. Matching ignores case and uses whole words or phrases.
+**Correct the way a name is written.** In **Vocabulary → Fix a word**, enter what it typed and what you said. For an everyday word, enter the word beside it too, such as `grammar collection` and `grammar correction`, so the word stays the same everywhere else. To edit every rule, open **Advanced → Corrections** and add one literal correction per line. Matching ignores case and uses whole words or phrases.
 
 ```text
 open ai => OpenAI
 ```
 
-**Let it learn from your corrections.** Correct a misheard name in the text you dictated, then copy the corrected text. Your next dictation notices the change. After three such corrections, Hype Flow makes the replacement itself. A single word on the built-in lists of English words and common names is never replaced. To undo a replacement, change the word back in the pasted text and copy it. Learning needs **Paste after dictation**. See, remove, or switch off learned words in **Vocabulary → Learned words**.
+**Let it learn from your corrections.** Correct a misheard name in the text you dictated, then copy the corrected text. Your next dictation notices the change. After three such corrections, Hype Flow makes the replacement itself. A single word on the built-in lists of English words and common names is never replaced by itself. When you change one everyday word to another that sounds like it, Hype Flow learns it together with the word beside it, after two such corrections: “grammar collection” becomes “grammar correction”, and “stamp collection” stays. To undo a replacement, change the word back in the pasted text and copy it. Learning needs **Paste after dictation**. See, remove, or switch off learned words in **Vocabulary → Learned words**.
 
 Copy **Last dictation, as first heard** under **General** to recover text before cleanup. Default filler filtering removes `um`, `uh`, `erm`, `umm`, and `uhh`. Similar-word fixes, spoken punctuation, number formatting, and repeated-word removal are available as opt-in controls.
 
-**Fix small grammar mistakes.** Turn this on under **Text cleanup** to correct agreement, verb forms, and a/an, such as “He go” to “He goes”. It downloads a 109 MB model once, runs on this computer, and uses about 120 MB more memory while loaded. It never adds or removes words, and it leaves names, numbers, quotes, links, and your own words alone. A long dictation is left as it is when checking it would take more than 150 ms, so pasting stays fast. A short dictation right after the speech model loads can also stay unchanged, because the grammar model takes about a second longer to load.
+**Fix small grammar mistakes.** Turn this on under **Text cleanup** to correct agreement, verb forms, plurals after a number, a/an, “should of”, and words that sound alike, such as “He don’t” to “He doesn’t” and “I know your busy” to “I know you’re busy”. It downloads 440 MB once, turns that into a 109 MB model, runs on this computer, and uses about 120 MB more memory while loaded. It never adds or removes words, and it leaves names, numbers, quotes, links, your own words, and sentences of one or two words alone. The check stops after about 100 ms, so pasting stays fast: a long dictation keeps the fixes found by then, and the rest is left as it is. A short dictation right after the speech model loads can also stay unchanged, because the grammar model takes about a second longer to load. Grammar checking by [Proofbird](https://proofbird.app).
 
 **Switch speech models.** In **Speech model**, choose **Low memory** (110M TDT) or **Fastest** (110M CTC) for lower memory and latency, then select **Download**. Dictation pauses until the new model is ready. If installation fails, your active model stays in use. **Most accurate** (Unified) also supports optional native vocabulary boosting under **Advanced → Listen for my words**.
 
@@ -205,7 +205,7 @@ See the [annotated config](docs/config.toml) for all options and defaults and th
 - Setup downloads and checksum-verifies the selected speech assets. Recognition runs locally. The worker uses a bubblewrap network namespace when available. Check `$XDG_RUNTIME_DIR/hype-flow/backend.log` for its sandbox status.
 - The latest transcripts are stored in mode-0600 runtime files until app exit or replacement. The notch receives recording state and microphone levels over session D-Bus. Transcript text stays with Hype Flow.
 - Hype Flow marks clipboard writes as sensitive. Clipboard managers may retain copied text. After automatic paste, Hype Flow restores the previous clipboard and, for supported editors, the primary selection unless they changed. Copy-only delivery leaves the transcript on the clipboard.
-- When you paste a dictation, Hype Flow compares the text you had copied with your last five dictations, which it keeps in memory for this. It saves the misheard word, your correction, a count, and the last day it was used, on this computer, even after one correction. Removed words stay on a blocked list until **Forget all**. It skips text marked as a password. Turn this off under **Vocabulary → Learned words**.
+- When you paste a dictation, Hype Flow compares the text you had copied with your last five dictations, which it keeps in memory for this. It saves the misheard word, your correction, the word beside it when both are everyday words, a count, and the last day it was used, on this computer, even after one correction. Removed words stay on a blocked list until **Forget all**. It skips text marked as a password. Turn this off under **Vocabulary → Learned words**.
 - Retrying a failed or saved recording under **General → Recent dictations** copies the result for review. Switch off both options under **Advanced → Saved recordings** to stop saving audio. Use **General → Saved recordings → Delete…** to remove existing recordings.
 - An optional executable at `~/.config/hype-flow/transcript-hook` receives cleaned text on standard input. Its output replaces the paste text. The file must belong to you and be writable only by you. A failure or 30-second timeout falls back to the cleaned text.
 
@@ -237,7 +237,7 @@ The app sends PCM audio to the Rust worker through anonymous pipes. It decodes c
 .
 ├── src/       # Desktop app, dictation pipeline, and evaluator
 ├── worker/    # Rust inference worker and pinned native bindings
-├── assets/    # Embedded stylesheet, logo, word lists, and encoder recipe
+├── assets/    # Embedded stylesheet, logo, word lists, and model recipes
 ├── tools/     # Installer, binding generator, and evaluation tools
 ├── tests/     # Rust and Python checks, fixtures, and desktop drivers
 ├── docs/      # Configuration, evaluation results, and provenance
