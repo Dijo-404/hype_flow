@@ -49,6 +49,8 @@ const TERMINALS: &[&str] = &[
 ];
 const RESTORE_DELAY: Duration = Duration::from_secs(3);
 const PASTE_READ: Duration = Duration::from_millis(500);
+// The address bar of Chromium and VS Code read the clipboard in the background, so an early Return overtakes the paste.
+const SUBMIT_DELAY: Duration = Duration::from_millis(150);
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(3);
 const RELEASE_MINIMUM: Duration = Duration::from_millis(50);
 const RELEASE_FALLBACK: Duration = Duration::from_millis(180);
@@ -608,7 +610,7 @@ pub fn deliver_guarded_until(
     let unsaved = matches!(previous, None | Some(Clipboard::Secret));
     restore_after_paste(previous, transcript, &mut selection, false);
     let submitted = if press_enter && !terminal {
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(SUBMIT_DELAY);
         if settle().is_ok() && id.is_some_and(same_focus) && !cancelled() {
             type_keys(&["-k", "Return"], &cancelled).is_ok()
         } else {

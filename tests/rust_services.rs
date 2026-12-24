@@ -254,6 +254,13 @@ fn exercise_services(root: &Path) {
     );
     wait_for(&clipboard, "previous");
 
+    executable(&bin.join("wtype"), r#"date +%s%3N >> "$HOME/typed-at""#);
+    output::deliver("search", Some(&firefox), true, false, true, || false).unwrap();
+    let typed_at = fs::read_to_string(root.join("typed-at")).unwrap();
+    let typed_at: Vec<u64> = typed_at.lines().map(|at| at.parse().unwrap()).collect();
+    assert!(typed_at[1] - typed_at[0] >= 150, "{typed_at:?}");
+    output::finish_pending();
+
     executable(
         &bin.join("wtype"),
         r#"case "$*" in *Return) exit 1 ;; esac
