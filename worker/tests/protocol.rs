@@ -648,6 +648,30 @@ fn a_piece_reports_the_stop_missing_before_it() {
 }
 
 #[test]
+fn a_piece_of_the_large_model_gets_a_stop_at_a_long_pause() {
+    let heard = "we moved the desk to the big room on the second floor and it is quiet there";
+    for (options, expected) in [
+        (&[][..], format!("{heard}. The printer stays here")),
+        (
+            &["--ctc", "--feature-dim", "80"],
+            format!("{heard} the printer stays here"),
+        ),
+    ] {
+        let stage = staged_worker();
+        let mut command = worker(&stage);
+        command
+            .args(["model", "2", "--punctuation", "punct"])
+            .args(options)
+            .env("FAKE_SHERPA_MODE", "stretch");
+        let output = run(command, &pcm(&[1000; 16_000]));
+        let mut stdout = output.stdout.as_slice();
+        assert_eq!(frame(&mut stdout), READY);
+        let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
+        assert_eq!(result["text"], expected);
+    }
+}
+
+#[test]
 fn an_unsure_vocabulary_word_alone_is_dropped() {
     for (word, expected) in [("Claude", ""), ("Vercel", "Claude.")] {
         let stage = staged_worker();

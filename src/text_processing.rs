@@ -2,8 +2,11 @@ use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
 static COMMANDS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?P<command>question mark|exclamation (?:mark|point)|full stop|semicolon|comma|colon)\b(?:[ \t]*[,.!?;:])*").unwrap()
+    Regex::new(r"(?i)(?:[,.!?;:]+[ \t]+)?\b(?P<command>question mark|exclamation (?:mark|point)|full stop|semicolon|comma|colon)\b(?:[ \t]*[,.!?;:])*").unwrap()
 });
+
+static ABBREVIATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:\p{L}\.\p{L}|vs|approx|fig)$").unwrap());
 
 const LITERAL_BEFORE: &[&str] = &["a", "an", "the", "every", "trailing"];
 const LITERAL_ADJECTIVES: &[&str] = &["missing", "extra", "big", "complete", "oxford"];
@@ -33,7 +36,9 @@ pub fn spoken_punctuation(text: &str) -> String {
     COMMANDS
         .replace_all(text, |captures: &Captures<'_>| {
             let whole = captures.get(0).unwrap();
-            let mut before = text[..whole.start()].split_whitespace().rev();
+            let mut before = text[..captures.name("command").unwrap().start()]
+                .split_whitespace()
+                .rev();
             let previous = before.next().unwrap_or_default();
             let determiner =
                 |word: &str| LITERAL_BEFORE.contains(&word.to_ascii_lowercase().as_str());
@@ -52,7 +57,7 @@ pub fn spoken_punctuation(text: &str) -> String {
             {
                 return whole.as_str().to_owned();
             }
-            match command.as_str() {
+            let mark = match command.as_str() {
                 "question mark" => "?",
                 "exclamation mark" | "exclamation point" => "!",
                 "full stop" => ".",
@@ -60,8 +65,11 @@ pub fn spoken_punctuation(text: &str) -> String {
                 "colon" => ":",
                 "semicolon" => ";",
                 _ => unreachable!(),
-            }
-            .to_owned()
+            };
+            let shortened = whole.as_str().starts_with('.')
+                && !matches!(mark, "." | "?" | "!")
+                && ABBREVIATION.is_match(&text[..whole.start()]);
+            format!("{}{mark}", if shortened { "." } else { "" })
         })
         .into_owned()
 }
@@ -69,8 +77,6 @@ pub fn spoken_punctuation(text: &str) -> String {
 pub fn capitalize_sentences(text: &str, protected: &[(usize, usize)]) -> String {
     static STARTS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?:^|[.!?\n]\s+)(?P<word>\p{L}[\p{L}\p{N}_-]*)").unwrap());
-    static ABBREVIATION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(?:\p{L}\.\p{L}|vs|approx|fig)$").unwrap());
     STARTS
         .replace_all(text, |captures: &Captures<'_>| {
             let word = captures.name("word").unwrap();

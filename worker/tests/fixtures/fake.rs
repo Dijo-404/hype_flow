@@ -15,6 +15,8 @@ fn long() -> bool {
     mode("multi-piece") || mode("empty-long") || mode("empty-long-unsure")
 }
 
+const STRETCH: &str = " we| moved| the| desk| to| the| big| room| on| the| sec|ond| floor| and| it| is| quiet| there| the| printer| stays| here";
+
 fn handle<T>() -> *const T {
     Box::into_raw(Box::new(0_u8)).cast()
 }
@@ -165,6 +167,22 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
         }
     } else if mode("joins") {
         format!("{{\"text\":\"{}\"}}", JOINS[RESULTS.fetch_add(1, Relaxed)])
+    } else if mode("stretch") {
+        let tokens: Vec<_> = STRETCH.split('|').collect();
+        let mut time = 0.0;
+        let times: Vec<_> = tokens
+            .iter()
+            .enumerate()
+            .map(|(at, token)| {
+                let slow = *token == "ond" || at > 0 && tokens[at - 1] == " there";
+                time += if slow { 1.6 } else { 0.1 };
+                time
+            })
+            .collect();
+        format!(
+            "{{\"text\":{:?},\"tokens\":{tokens:?},\"timestamps\":{times:?},\"ys_log_probs\":{times:?}}}",
+            tokens.concat().trim()
+        )
     } else if mode("doubt") || mode("slash") {
         let (word, score) = [("Claude", -8.0), ("Cloud", -0.1)][RESULTS.fetch_add(1, Relaxed) % 2];
         format!(
@@ -401,6 +419,10 @@ unsafe extern "C" fn SherpaOnnxOnlinePunctuationAddPunct(
         "did it rain nobody" => "Did it rain? Nobody.",
         "did it rain nobody knows" => "Did it rain? Nobody knows.",
         "nobody knows odd words" => "Nobody knows. Odd.",
+        text if mode("stretch") => {
+            assert_eq!(text, STRETCH.replace('|', "").trim());
+            "we moved the desk to the big room on the second. Floor and it is quiet there. The printer stays here."
+        }
         text => panic!("unexpected {text}"),
     };
     CString::new(marked).unwrap().into_raw()

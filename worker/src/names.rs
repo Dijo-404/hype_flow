@@ -11,6 +11,7 @@ const MARGIN: f64 = 7.5;
 struct Word {
     key: String,
     start: f64,
+    end: f64,
     tokens: Range<usize>,
     spelled: usize,
     score: f64,
@@ -31,6 +32,7 @@ fn words(reading: &Value) -> Vec<Word> {
         if words.is_empty() || token.starts_with([' ', '▁']) {
             words.push(Word {
                 start: time,
+                end: time,
                 tokens: index..index,
                 ..Word::default()
             });
@@ -38,6 +40,7 @@ fn words(reading: &Value) -> Vec<Word> {
         let word = words.last_mut().unwrap();
         let letters = key(token);
         if !letters.is_empty() {
+            word.end = time;
             word.spelled += 1;
             word.score += score;
         }
@@ -45,6 +48,12 @@ fn words(reading: &Value) -> Vec<Word> {
         word.tokens.end = index + 1;
     }
     words
+}
+
+/// When the first and the last letters of each word were heard.
+pub fn times(reading: &Value) -> Vec<(f64, f64)> {
+    let words = words(reading);
+    words.iter().map(|word| (word.start, word.end)).collect()
 }
 
 fn listed(words: &[Word], vocabulary: &str) -> Vec<Range<usize>> {

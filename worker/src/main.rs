@@ -44,8 +44,8 @@ const FILLERS: &str = "um umm uh uhh er erm hmm mm";
 const LOOSE_OPENERS: &str = "but yeah yes no well okay oh right";
 const LINKING: &str =
     "so now then however therefore otherwise anyway basically obviously finally maybe";
-const UNFINISHED: &str = "a an the my your our their am is are was were be been have has had do does \
-    did can could will would shall should may might must not";
+const UNFINISHED: &str = "a an the another every my your our their am is are was were be been have has \
+    had do does did can could will would shall should may might must not";
 const LONG_STRETCH: usize = 20;
 const LINKING_PAUSE: f64 = 0.7;
 const SENTENCE_PAUSE: f64 = 1.5;
@@ -557,7 +557,9 @@ impl<'api> Decoder<'api> {
             let text = value["text"].as_str().unwrap_or_default().trim().to_owned();
             if !text.is_empty() {
                 let stop = self.stop_between(punctuation, &heard.before, &text);
-                let marked = stops_inside(&value, |spoken| self.marks(punctuation, spoken));
+                let marked = (!self.preserve_pauses)
+                    .then(|| stops_inside(&value, |spoken| self.marks(punctuation, spoken)))
+                    .flatten();
                 if let Some(stop) = stop {
                     value["stop"] = serde_json::json!(stop);
                 }
@@ -567,7 +569,7 @@ impl<'api> Decoder<'api> {
                 if stop.is_some() || marked.is_some() {
                     response = serde_json::to_vec(&value)?;
                 }
-                heard.text = marked.unwrap_or(text);
+                heard.text = text;
             }
         }
         send_result(output, &response).context("write offline stream result")
@@ -753,6 +755,9 @@ fn ends_sentence(word: &str) -> bool {
 }
 
 fn capitalized(word: &str) -> String {
+    if word.contains(char::is_uppercase) {
+        return word.to_owned();
+    }
     let mut letters = word.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect()
@@ -764,7 +769,10 @@ fn stops_inside(
     marks: impl Fn(&[String]) -> Option<Vec<Option<char>>>,
 ) -> Option<String> {
     let words: Vec<_> = result["text"].as_str()?.split_whitespace().collect();
-    let times = word_times(result).filter(|times| times.len() == words.len())?;
+    let times = names::times(result);
+    if times.len() != words.len() {
+        return None;
+    }
     let mut written: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
     let mut start = 0;
     for stretch in words.split_inclusive(|word| ends_sentence(word)) {
@@ -802,23 +810,6 @@ fn stops_inside(
     }
     let written = written.join(" ");
     (written != words.join(" ")).then_some(written)
-}
-
-fn word_times(result: &serde_json::Value) -> Option<Vec<(f64, f64)>> {
-    let tokens = result["tokens"].as_array()?;
-    let mut words: Vec<(f64, f64)> = Vec::new();
-    for (token, time) in tokens.iter().zip(result["timestamps"].as_array()?) {
-        let (token, time) = (token.as_str()?, time.as_f64()?);
-        match words.last_mut() {
-            Some(word) if !token.starts_with(['▁', ' ']) => {
-                if token.contains(char::is_alphanumeric) {
-                    word.1 = time;
-                }
-            }
-            _ => words.push((time, time)),
-        }
-    }
-    Some(words)
 }
 
 fn may_part(last: &str, next: &str, pause: f64) -> bool {
@@ -1295,7 +1286,10 @@ mod tests {
                 tokens.push(format!("▁{word}"));
                 times.push(time);
             }
-            let result = serde_json::json!({"text": text, "tokens": tokens, "timestamps": times});
+            let scores = vec![0.0; times.len()];
+            let result = serde_json::json!({
+                "text": text, "tokens": tokens, "timestamps": times, "ys_log_probs": scores
+            });
             stops_inside(&result, |spoken| Some(vec![Some('.'); spoken.len()]))
         };
         let long = "we moved the desk to the big room on the second floor, um so it is \
@@ -1316,6 +1310,24 @@ mod tests {
         assert_eq!(marked(&long.replace("quiet", "quiet."), &[(18, 2.0)]), None);
         let untimed = serde_json::json!({"text": long});
         assert_eq!(stops_inside(&untimed, |_| None), None);
+
+        assert_eq!(marked(&long, &[(18, 1.4)]), None);
+        let short = long.replace("the desk to the big ", "");
+        assert_eq!(marked(&short, &[(13, 2.0)]), None);
+        let iphone = long.replace("the printer", "iPhone printers");
+        assert_eq!(
+            marked(&iphone, &[(18, 1.6)]).unwrap(),
+            iphone.replace("there iPhone", "there. iPhone")
+        );
+        for (from, to) in [
+            ("there the", "there yeah"),
+            ("there the", "there which"),
+            ("there the", "there there"),
+            ("there the", "isn't the"),
+            ("there the", "another the"),
+        ] {
+            assert_eq!(marked(&long.replace(from, to), &[(18, 1.6)]), None);
+        }
     }
 
     #[test]

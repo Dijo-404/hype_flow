@@ -474,8 +474,11 @@ worker takes a stop from it only where all of this holds:
 
 Only the “.” or “?” and the capital of the next word are used. The stop is part of the
 text as first heard, so numbers, the grammar check and capitals treat it like the
-recognizer's own. Models without word times or without the punctuation model, and
-pieces that the worker splits again, keep their text.
+recognizer's own. With spoken commands on, a mark said after a pause replaces the added
+stop, so “after the match. Full stop” does not end in two. The 110M CTC model, any model
+without the punctuation model, and pieces that the worker splits again keep their text.
+On the 110M CTC model the rule was tried on 11,997 words: it added nothing to real speech
+and cut a name in two in a synthetic clip with a long pause.
 
 The limits were chosen on public meetings (AMI), earnings calls and readings with
 shortened pauses, whose references have punctuation. The last row was decoded after the
@@ -489,16 +492,22 @@ to choose the 1.5 s:
 | Meetings, new speakers, 1st look | 33,447 | 807                   | 24           | 7                      | 6             |
 | Meetings, unseen                 | 24,839 | 753                   | 17           | 2                      | 3             |
 
+A second check used podcasts and show monologues, about 75,800 words from sources in no
+row above. The rule added 7 stops. Six stand at a sentence end, one of them as “?” where
+the reference has a full stop, and one stands where the reference has a comma.
+
 On the unseen meetings that is about 6 right stops for each one where the reference has
 no mark, below the aim of 9, and 2% of the missing stops. The numbers are small. Lower
 pause limits found more stops but added wrong ones faster: without a clear pause, a
 sentence that runs into the next one stays as it was. On the 1,039 clips of the seven
-regular sets the rule added one stop, a right one, and no word changed.
+regular sets the rule added one stop, a right one, and no word changed. It is a small
+gain, not a cure for long sentences without a stop.
 
 A model run took 9 ms at the median, 16 ms at p95 and 34 ms at most on a busy computer,
 and most pieces need none. In four runs each, in turn, the worker peaked at 818 to
-827 MiB with the change and 819 to 821 MiB without it. The rule was measured with
-Unified only.
+827 MiB with the change and 819 to 821 MiB without it. These numbers are for
+Unified. With the 110M TDT model, on 48,900 words of the meetings, the rule added 31
+stops: 22 right, 2 at a comma, 6 where the reference has no mark and 1 not aligned.
 
 ## Repeated phrases and cut-off words
 

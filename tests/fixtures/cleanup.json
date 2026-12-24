@@ -416,6 +416,11 @@
     "output": "Bring apples, oranges etc. Then we go home"
   },
   {
+    "input": "I left after the match. Full stop do not wait. Exclamation mark come at six p.m. comma or later, comma if you like. Full stop. He is ill. Colon cancer",
+    "settings": { "spoken_commands": true, "format_numbers": false },
+    "output": "I left after the match. Do not wait! Come at six p.m., or later, if you like. He is ill. Colon cancer"
+  },
+  {
     "input": "Claude & Vercel are good",
     "settings": { "prompt": "Claude, Vercel", "fuzzy_vocabulary": true },
     "output": "Claude & Vercel are good"
