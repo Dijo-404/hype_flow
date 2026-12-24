@@ -686,7 +686,8 @@ fn a_doubtful_vocabulary_word_is_read_again_without_the_vocabulary() {
         assert_eq!(result["text"], expected);
         let log = String::from_utf8_lossy(&output.stderr);
         assert_eq!(log.matches("drop stream").count(), streams);
-        assert_eq!(log.contains(&format!("hotwords {words}")), boosted);
+        let boosts = log.matches(&format!("hotwords {words}")).count();
+        assert_eq!(boosts, usize::from(boosted));
     }
 }
 

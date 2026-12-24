@@ -546,14 +546,16 @@ place are taken from this plain reading if all of this holds:
 
 - the plain reading is surer than one half (a summed score of at least -0.7);
 - it scores at least 7.5 better than the vocabulary word without the bonus;
-- it is not longer in words than the vocabulary word, and does not spell it in parts.
+- it is not longer in words than the vocabulary word, and does not spell it in parts;
+- the words directly before and after that place are the same in both readings.
 
 The rest of the text stays as it was. No word is named in the code. The limits were chosen on
 2,026 synthetic clips with 76 other names and ordinary sentences with similar words. A
 vocabulary with a slash in a term is not checked, because the recognizer splits it there.
 
 All voices below are synthetic except in part of the general clips. The clips of the last
-seven rows were not used to choose the limits.
+eleven rows were not used to choose the limits. The last four use British voices from a second
+speech model.
 
 | Clips                                                           | Before | After |
 | --------------------------------------------------------------- | ------ | ----- |
@@ -566,16 +568,25 @@ seven rows were not used to choose the limits.
 | Held-out names, 34 in the vocabulary, right, of 306             | 260    | 259   |
 | Held-out ordinary clips with an invented name, of 136           | 24     | 23    |
 | Whisper errors on the 834 general clips                         | 1,432  | 1,432 |
+| New voices, “Claude” said, right, of 264                        | 183    | 167   |
+| New voices, 18 other names, right, of 216                       | 137    | 134   |
+| New voices, ordinary clips: name invented, of 376               | 81     | 51    |
+| New voices, word errors on 712 clips with names and without     | 572    | 561   |
 
-The gain is large only for a name like “Claude”. In 15 of the 24 held-out ordinary clips the
-name is itself the everyday word, such as “linear”, which this check cannot tell apart. The
-name still wins where the plain reading is unsure too. The 20 clips of silence or noise stayed
-empty. With the “WhatsApp” clips, 172 of 174 names stayed right.
+The gain is large only for a name like “Claude”, and it has a price: with the new voices about
+one correct “Claude” in eleven became another word, such as “cord” or “God”. No limit separates
+the two cases. A plain “God” for a spoken “Claude” scored -0.02, and a correct “Proceed.”
+scored -0.44. A stricter -0.35 would nearly halve the lost names, but it would also remove
+about a third fewer wrong ones. In 15 of the 24 held-out ordinary clips the name is itself the
+everyday word, such as “linear”, which this check cannot tell apart. The 20 clips of silence or
+noise stayed empty. With the “WhatsApp” clips, 172 of 174 names stayed right.
 
-A dictation without a doubtful vocabulary word takes as long as before. With one, clips of
-about 5 seconds took 0.3 to 0.4 seconds longer on a busy machine. In the tuning clips about
-one text in six with a vocabulary word was doubtful. Peak worker memory in the evaluator was
-the same, at most 834 MiB. The owner's voice and the whole app were not measured.
+A dictation without a doubtful vocabulary word takes as long as before. A doubtful one is read
+twice, which nearly doubles the recognition time of that piece: on a busy machine the median
+went from 0.13 to 0.22 seconds for clips of about 2 seconds, and from 0.62 to 1.13 seconds for
+clips of 11 to 15 seconds. When “Claude” was said and written, 29 of 75 and 115 of 183 texts
+were read twice. Peak worker memory in the evaluator was at most 860 MiB. The owner's voice and
+the whole app were not measured.
 
 ## Missing small words
 

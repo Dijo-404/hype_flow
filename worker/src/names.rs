@@ -96,23 +96,21 @@ pub fn check(boosted: &Value, plain: &Value, vocabulary: &str, boost: f64) -> Op
             continue;
         }
         done = to;
-        let total = |words: &[Word]| -> f64 { words.iter().map(|word| word.score).sum() };
-        let (mut best, mut others, mut room) =
-            (f64::NEG_INFINITY, total(&old[from..to]), to - from);
+        let (mut best, mut others) = (f64::NEG_INFINITY, to - from);
         for again in names
             .iter()
             .filter(|again| from <= again.start && again.end <= to)
         {
             best = best.max(support(&old[again.clone()], boost));
-            others -= total(&old[again.clone()]);
-            room -= again.len();
+            others -= again.len();
         }
         let instead = &new[first..last];
-        let score = total(instead);
-        if (1..=room + name.len()).contains(&instead.len())
+        let score: f64 = instead.iter().map(|word| word.score).sum();
+        if others == 0
+            && (1..=name.len()).contains(&instead.len())
             && listed(instead, vocabulary).is_empty()
             && score >= LIKELY
-            && best + others <= score - MARGIN
+            && best <= score - MARGIN
         {
             swaps.push((
                 old[from].tokens.start..old[to - 1].tokens.end,
@@ -154,21 +152,23 @@ mod tests {
         let checked = doubtful(&boosted, LIST, 1.5)
             .then(|| check(&boosted, &plain, LIST, 1.5))
             .flatten();
-        checked.unwrap_or(boosted)["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        let result = checked.unwrap_or(boosted);
+        let count = |field: &str| result[field].as_array().unwrap().len();
+        assert_eq!(count("tokens"), count("timestamps"));
+        assert_eq!(count("tokens"), count("ys_log_probs"));
+        result["text"].as_str().unwrap().to_owned()
     }
 
     const WEAK: [(&str, f64); 4] = [(" B", -6.0), ("l", 1.4), ("ake", 0.5), (" paint.", -0.1)];
 
     #[test]
     fn a_sure_ordinary_word_replaces_a_poorly_heard_name() {
-        let plain = |word, score| [(word, score), ("ck", 0.0), ("", 0.0), (" paint.", 0.0)];
-        assert_eq!(written(&WEAK, &plain(" Bla", -0.2)), "Black paint.");
+        let plain = |word, score| [(word, score), ("ck", 0.0), (",", -2.0), (" paint.", 0.0)];
+        assert_eq!(written(&WEAK, &plain(" Bla", -0.2)), "Black, paint.");
         assert_eq!(written(&WEAK, &plain(" Bla", -0.9)), "Blake paint.");
         let mut heard = WEAK;
         heard[0].1 = 1.0;
+        assert!(!doubtful(&reading(&heard), LIST, 1.5));
         assert_eq!(written(&heard, &plain(" Bla", -0.2)), "Blake paint.");
     }
 
@@ -182,26 +182,29 @@ mod tests {
             ("lake", 0.0),
             (" paint", -0.1),
             (" drys", -0.1),
+            (" the", 0.0),
         ];
         let plain = [
             (" The", 0.0),
             (" black", -0.1),
             ("", 0.0),
-            ("", 0.0),
-            ("", 0.0),
             (" paint", 0.0),
             (" dries", 0.0),
+            (" the", 0.0),
         ];
-        assert_eq!(written(&boosted, &plain), "The black paint drys");
+        assert_eq!(written(&boosted, &plain), "The black paint drys the");
+        assert_eq!(written(&boosted[1..], &plain[1..]), "black paint drys the");
     }
 
     #[test]
     fn a_name_stays_when_the_plain_reading_has_it_splits_it_or_has_nothing() {
         let weak = [(" MC", -7.0), ("P", 0.0), (" runs", 0.0)];
         for plain in [
-            [(" M", 0.0), (" CP", 0.0), (" runs", 0.0)],
+            [(" mcp", 0.0), ("", 0.0), (" runs", 0.0)],
             [(" em", 0.0), (" see", 0.0), (" runs", 0.0)],
             [(" runs", 0.0), ("", 0.0), ("", 0.0)],
+            [(" Yeah", 0.0), ("", 0.0), ("", 0.0)],
+            [(" Empty", 0.0), ("", 0.0), (" guns", 0.0)],
         ] {
             assert_eq!(written(&weak, &plain), "MCP runs");
         }
@@ -222,7 +225,8 @@ mod tests {
             (" MCP", 1.4),
         ];
         let plain = [
-            (" Empty", 0.0),
+            (" Em", 0.0),
+            ("pty", 0.0),
             (" and", 0.0),
             (" hide", 0.0),
             (" flour", 0.0),
