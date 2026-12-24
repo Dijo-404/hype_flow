@@ -18,6 +18,7 @@ use anyhow::{Context, Result, ensure};
 #[allow(dead_code, non_snake_case, unsafe_op_in_unsafe_fn)]
 mod bindings;
 mod grammar;
+mod names;
 
 use bindings::*;
 use grammar::{Grammar, Known};
@@ -300,6 +301,7 @@ struct Decoder<'api> {
     punctuation: Option<Native<'api, SherpaOnnxOnlinePunctuation>>,
     recognizer: Native<'api, SherpaOnnxOfflineRecognizer>,
     boosted: String,
+    hotwords: Option<(CString, f64)>,
     maximum: usize,
     preserve_pauses: bool,
     normalize_gain: bool,
@@ -333,15 +335,6 @@ impl<'api> Decoder<'api> {
             };
             config.model_config.model_type = c"nemo_transducer".as_ptr();
         }
-        if let Some((file, score)) = &options.hotwords {
-            config.decoding_method = c"modified_beam_search".as_ptr();
-            config.max_active_paths = options.max_active_paths;
-            config.hotwords_file = file.as_ptr();
-            config.hotwords_score = *score;
-            config.model_config.modeling_unit = c"bpe".as_ptr();
-            config.model_config.bpe_vocab = options.vocabulary.as_ptr();
-        }
-
         let boosted = options
             .hotwords
             .as_ref()
@@ -350,6 +343,19 @@ impl<'api> Decoder<'api> {
             .transpose()
             .context("read the vocabulary")?
             .unwrap_or_default();
+        // The vocabulary of a single stream cannot hold a slash.
+        let whole = boosted.contains('/');
+        if let Some((file, score)) = &options.hotwords {
+            config.decoding_method = c"modified_beam_search".as_ptr();
+            config.max_active_paths = options.max_active_paths;
+            if whole {
+                config.hotwords_file = file.as_ptr();
+            }
+            config.hotwords_score = *score;
+            config.model_config.modeling_unit = c"bpe".as_ptr();
+            config.model_config.bpe_vocab = options.vocabulary.as_ptr();
+        }
+
         let recognizer = Native::new(
             api,
             keep_out_of_cache(&options.encoder, || unsafe {
@@ -443,6 +449,12 @@ impl<'api> Decoder<'api> {
             denoiser,
             punctuation,
             recognizer,
+            hotwords: options
+                .hotwords
+                .as_ref()
+                .filter(|_| !whole)
+                .map(|(_, score)| anyhow::Ok((CString::new(boosted.as_str())?, f64::from(*score))))
+                .transpose()?,
             boosted,
             maximum: options.max_piece_seconds * SAMPLE_RATE as usize,
             preserve_pauses: options.ctc.is_some(),
@@ -649,10 +661,36 @@ impl<'api> Decoder<'api> {
         if !self.preserve_pauses && matches!((audio.len() + 80) / 160 % 8, 7 | 0) {
             audio.resize(audio.len() + 320, 0.0);
         }
+        let mut result = self.read(&audio, true)?;
+        if let Some((_, boost)) = &self.hotwords {
+            let boosted = serde_json::from_slice(&result)?;
+            if names::doubtful(&boosted, &self.boosted, *boost) {
+                let plain = serde_json::from_slice(&self.read(&audio, false)?)?;
+                if let Some(checked) = names::check(&boosted, &plain, &self.boosted, *boost) {
+                    result = serde_json::to_vec(&checked)?;
+                }
+            }
+        }
+        if guessed(&serde_json::from_slice(&result)?, &self.boosted) {
+            return Ok(b"{\"text\":\"\"}".to_vec());
+        }
+        Ok(result)
+    }
+
+    fn read(&self, audio: &[f32], boosted: bool) -> Result<Vec<u8>> {
         let api = self.api;
+        let recognizer = self.recognizer.as_ptr();
+        let hotwords = self.hotwords.as_ref().filter(|_| boosted);
         let stream = Native::new(
             api,
-            unsafe { (api.SherpaOnnxCreateOfflineStream)(self.recognizer.as_ptr()) },
+            unsafe {
+                match hotwords {
+                    Some((words, _)) => {
+                        (api.SherpaOnnxCreateOfflineStreamWithHotwords)(recognizer, words.as_ptr())
+                    }
+                    None => (api.SherpaOnnxCreateOfflineStream)(recognizer),
+                }
+            },
             api.SherpaOnnxDestroyOfflineStream,
         )
         .context("create offline stream")?;
@@ -663,9 +701,8 @@ impl<'api> Decoder<'api> {
                 audio.as_ptr(),
                 audio.len() as i32,
             );
+            (api.SherpaOnnxDecodeOfflineStream)(recognizer, stream.as_ptr());
         }
-        drop(audio);
-        unsafe { (api.SherpaOnnxDecodeOfflineStream)(self.recognizer.as_ptr(), stream.as_ptr()) };
         let result = Native::new(
             api,
             unsafe { (api.SherpaOnnxGetOfflineStreamResult)(stream.as_ptr()) },
@@ -676,11 +713,7 @@ impl<'api> Decoder<'api> {
         ensure!(!json.is_null(), "missing result JSON");
         let length = unsafe { libc::strnlen(json, MAX_RESULT + 1) };
         ensure!(length <= MAX_RESULT, "result exceeds {MAX_RESULT} bytes");
-        let bytes = unsafe { slice::from_raw_parts(json.cast::<u8>(), length) };
-        if guessed(&serde_json::from_slice(bytes)?, &self.boosted) {
-            return Ok(b"{\"text\":\"\"}".to_vec());
-        }
-        Ok(bytes.to_vec())
+        Ok(unsafe { slice::from_raw_parts(json.cast::<u8>(), length) }.to_vec())
     }
 }
 

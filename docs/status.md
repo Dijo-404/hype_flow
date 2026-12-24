@@ -533,6 +533,50 @@ for the names that sound close lost 15 of 267 held-out vocabulary names. Used on
 learned names, it wrote the name into 18 to 20 of 136 ordinary tuning clips. Choosing by
 sentence context turned 40 of 120 “what’s up” clips into a name.
 
+## Ordinary words written as vocabulary words
+
+With "Claude" in the vocabulary, "Proceed." or "Cloud storage" was sometimes written with
+that name. The recognizer adds the vocabulary bonus to every piece of a word, and it adds it
+twice, so a short name that is cut into five pieces gets 15 points at the default score and
+one with two pieces gets 6. That is enough to win against a clearly heard ordinary word.
+
+A vocabulary word in the text is now checked when its own score without the bonus is -7.5 or
+lower. The same audio is then read once more without the vocabulary, and the words in that
+place are taken from this plain reading if all of this holds:
+
+- the plain reading is surer than one half (a summed score of at least -0.7);
+- it scores at least 7.5 better than the vocabulary word without the bonus;
+- it is not longer in words than the vocabulary word, and does not spell it in parts.
+
+The rest of the text stays as it was. No word is named in the code. The limits were chosen on
+2,026 synthetic clips with 76 other names and ordinary sentences with similar words. A
+vocabulary with a slash in a term is not checked, because the recognizer splits it there.
+
+All voices below are synthetic except in part of the general clips. The clips of the last
+seven rows were not used to choose the limits.
+
+| Clips                                                           | Before | After |
+| --------------------------------------------------------------- | ------ | ----- |
+| Tuning, 2,026 clips: vocabulary word right                      | 722    | 712   |
+| Tuning, 2,026 clips: vocabulary word invented                   | 43     | 33    |
+| “Claude” said, right, of 80                                     | 75     | 74    |
+| “Proceed”, “cloud” and similar: name invented, of 224           | 30     | 9     |
+| The same 224 clips, word errors                                 | 81     | 60    |
+| Held-out names, each alone in the vocabulary, right, of 306     | 267    | 266   |
+| Held-out names, 34 in the vocabulary, right, of 306             | 260    | 259   |
+| Held-out ordinary clips with an invented name, of 136           | 24     | 23    |
+| Whisper errors on the 834 general clips                         | 1,432  | 1,432 |
+
+The gain is large only for a name like “Claude”. In 15 of the 24 held-out ordinary clips the
+name is itself the everyday word, such as “linear”, which this check cannot tell apart. The
+name still wins where the plain reading is unsure too. The 20 clips of silence or noise stayed
+empty. With the “WhatsApp” clips, 172 of 174 names stayed right.
+
+A dictation without a doubtful vocabulary word takes as long as before. With one, clips of
+about 5 seconds took 0.3 to 0.4 seconds longer on a busy machine. In the tuning clips about
+one text in six with a vocabulary word was doubtful. Peak worker memory in the evaluator was
+the same, at most 834 MiB. The owner's voice and the whole app were not measured.
+
 ## Missing small words
 
 Nothing was changed. A small word missing from otherwise correct text occurs about
@@ -556,6 +600,6 @@ broke. `blank_penalty` from 0.2 to 1.0 traded dropped words for invented ones.
 | A9             | 14, 16    | Added opt-in spoken punctuation, bounded restarts and filler capitalization. Exact whole-utterance commands preserve literal phrases within ordinary speech.                                                                                                                                                                                                         |
 | —              | 18        | Hold mode generates native press/release bindings and validates them before saving. Installed niri 26.04 rejects those bindings, so existing shortcuts stay active. Evdev support remains open. The test account has no readable evdev event devices for verification.                                                                                               |
 | A9             | 17        | Learns from corrected text that you copy, without accessibility access. Accuracy in real use has not been measured.                                                                                                                                                                                                                                                  |
-| M5, A9         | 5, 20–24  | Worker allocator trimming ships. Global allocator changes, alternative GPU/NPU engines, sherpa 2.x, LLM cleanup, personalized fine-tuning, batch decoding and per-stream hotwords remain experiments. The documents condition these on evidence or label them optional.                                                                                              |
+| M5, A9         | 5, 20–24  | Worker allocator trimming ships. Global allocator changes, alternative GPU/NPU engines, sherpa 2.x, LLM cleanup, personalized fine-tuning and batch decoding remain experiments. The documents condition these on evidence or label them optional.                                                                                              |
 
 See [eval-results/README.md](eval-results/README.md) for repeatable commands and measurement details.

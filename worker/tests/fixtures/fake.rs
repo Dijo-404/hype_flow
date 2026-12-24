@@ -57,15 +57,15 @@ unsafe extern "C" fn SherpaOnnxCreateOfflineRecognizer(
         );
     }
     assert_eq!(CStr::from_ptr(model.tokens), c"model/tokens.txt");
-    if config.hotwords_file.is_null() {
+    if model.bpe_vocab.is_null() {
         assert_eq!(CStr::from_ptr(config.decoding_method), c"greedy_search");
-        assert!(model.bpe_vocab.is_null());
+        assert!(config.hotwords_file.is_null());
     } else {
         assert_eq!(
             CStr::from_ptr(config.decoding_method),
             c"modified_beam_search"
         );
-        assert_eq!(CStr::from_ptr(config.hotwords_file), c"words");
+        assert_eq!(config.hotwords_file.is_null(), !mode("slash"));
         assert_eq!(CStr::from_ptr(model.modeling_unit), c"bpe");
         assert_eq!(CStr::from_ptr(model.bpe_vocab), c"model/bpe.vocab");
         assert_eq!(config.hotwords_score, 1.5);
@@ -84,6 +84,15 @@ unsafe extern "C" fn SherpaOnnxCreateOfflineStream(
     _: *const SherpaOnnxOfflineRecognizer,
 ) -> *const SherpaOnnxOfflineStream {
     Box::into_raw(Box::new(Vec::<f32>::new())).cast()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxCreateOfflineStreamWithHotwords(
+    recognizer: *const SherpaOnnxOfflineRecognizer,
+    hotwords: *const c_char,
+) -> *const SherpaOnnxOfflineStream {
+    eprintln!("hotwords {}", CStr::from_ptr(hotwords).to_str().unwrap());
+    SherpaOnnxCreateOfflineStream(recognizer)
 }
 
 #[unsafe(no_mangle)]
@@ -156,6 +165,11 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
         }
     } else if mode("joins") {
         format!("{{\"text\":\"{}\"}}", JOINS[RESULTS.fetch_add(1, Relaxed)])
+    } else if mode("doubt") || mode("slash") {
+        let (word, score) = [("Claude", -8.0), ("Cloud", -0.1)][RESULTS.fetch_add(1, Relaxed) % 2];
+        format!(
+            "{{\"text\":\"{word}\",\"tokens\":[\" {word}\"],\"timestamps\":[0.4],\"ys_log_probs\":[{score}]}}"
+        )
     } else if mode("guess") {
         "{\"text\":\"Claude.\",\"ys_log_probs\":[-0.6]}".to_owned()
     } else if long() {

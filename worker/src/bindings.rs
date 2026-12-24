@@ -841,6 +841,11 @@ pub struct SherpaApi {
     pub SherpaOnnxCreateOfflineStream: unsafe extern "C" fn(
         recognizer: *const SherpaOnnxOfflineRecognizer,
     ) -> *const SherpaOnnxOfflineStream,
+    pub SherpaOnnxCreateOfflineStreamWithHotwords:
+        unsafe extern "C" fn(
+            recognizer: *const SherpaOnnxOfflineRecognizer,
+            hotwords: *const ::std::os::raw::c_char,
+        ) -> *const SherpaOnnxOfflineStream,
     pub SherpaOnnxDestroyOfflineStream:
         unsafe extern "C" fn(stream: *const SherpaOnnxOfflineStream),
     pub SherpaOnnxAcceptWaveformOffline: unsafe extern "C" fn(
@@ -934,6 +939,9 @@ impl SherpaApi {
         let SherpaOnnxCreateOfflineStream = __library
             .get(b"SherpaOnnxCreateOfflineStream\0")
             .map(|sym| *sym)?;
+        let SherpaOnnxCreateOfflineStreamWithHotwords = __library
+            .get(b"SherpaOnnxCreateOfflineStreamWithHotwords\0")
+            .map(|sym| *sym)?;
         let SherpaOnnxDestroyOfflineStream = __library
             .get(b"SherpaOnnxDestroyOfflineStream\0")
             .map(|sym| *sym)?;
@@ -1005,6 +1013,7 @@ impl SherpaApi {
             SherpaOnnxCreateOfflineRecognizer,
             SherpaOnnxDestroyOfflineRecognizer,
             SherpaOnnxCreateOfflineStream,
+            SherpaOnnxCreateOfflineStreamWithHotwords,
             SherpaOnnxDestroyOfflineStream,
             SherpaOnnxAcceptWaveformOffline,
             SherpaOnnxDecodeOfflineStream,
@@ -1049,6 +1058,14 @@ impl SherpaApi {
         recognizer: *const SherpaOnnxOfflineRecognizer,
     ) -> *const SherpaOnnxOfflineStream {
         (self.SherpaOnnxCreateOfflineStream)(recognizer)
+    }
+    #[doc = " @brief Create a non-streaming ASR input stream with per-stream hotwords.\n\n @param recognizer A pointer returned by SherpaOnnxCreateOfflineRecognizer().\n @param hotwords Hotwords text to associate with the stream.\n @return A newly created stream. The caller owns the returned object and must\n         free it with SherpaOnnxDestroyOfflineStream().\n\n @code\n const SherpaOnnxOfflineStream *stream =\n     SherpaOnnxCreateOfflineStreamWithHotwords(recognizer,\n                                               \"▁HELLO ▁WORLD\");\n @endcode"]
+    pub unsafe fn SherpaOnnxCreateOfflineStreamWithHotwords(
+        &self,
+        recognizer: *const SherpaOnnxOfflineRecognizer,
+        hotwords: *const ::std::os::raw::c_char,
+    ) -> *const SherpaOnnxOfflineStream {
+        (self.SherpaOnnxCreateOfflineStreamWithHotwords)(recognizer, hotwords)
     }
     #[doc = " @brief Destroy a non-streaming ASR stream.\n\n @param stream A pointer returned by SherpaOnnxCreateOfflineStream() or\n               SherpaOnnxCreateOfflineStreamWithHotwords().\n\n @code\n SherpaOnnxDestroyOfflineStream(stream);\n stream = NULL;\n @endcode\n @see SherpaOnnxCreateOfflineStream"]
     pub unsafe fn SherpaOnnxDestroyOfflineStream(&self, stream: *const SherpaOnnxOfflineStream) {

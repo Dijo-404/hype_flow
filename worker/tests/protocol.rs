@@ -666,6 +666,31 @@ fn an_unsure_vocabulary_word_alone_is_dropped() {
 }
 
 #[test]
+fn a_doubtful_vocabulary_word_is_read_again_without_the_vocabulary() {
+    for (mode, words, expected, streams, boosted) in [
+        ("doubt", "Claude\nclaude", "Cloud", 2, true),
+        ("doubt", "Vercel", "Claude", 1, true),
+        ("slash", "Claude\nCI/CD", "", 1, false),
+    ] {
+        let stage = staged_worker();
+        fs::write(stage.path().join("words"), words).unwrap();
+        let mut command = worker(&stage);
+        command
+            .current_dir(&stage)
+            .env("FAKE_SHERPA_MODE", mode)
+            .args(["model", "2", "--hotwords", "words", "1.5"]);
+        let output = run(command, &pcm(&[1000; 16_000]));
+        let mut stdout = output.stdout.as_slice();
+        assert_eq!(frame(&mut stdout), READY);
+        let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
+        assert_eq!(result["text"], expected);
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(log.matches("drop stream").count(), streams);
+        assert_eq!(log.contains(&format!("hotwords {words}")), boosted);
+    }
+}
+
+#[test]
 fn audio_that_fills_the_last_encoder_step_gets_two_more_frames() {
     for (samples, decoded) in [
         (1_039, 1_039),
