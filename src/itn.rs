@@ -360,9 +360,11 @@ fn digits(sentence: &str) -> String {
         let meridiem = open(i - 1)
             && (matches!(at(i), "am" | "pm" | "a.m" | "p.m")
                 || matches!(at(i), "a" | "p") && at(i + 1) == "m");
+        let restated_range =
+            open(i - 1) && matches!(at(i), "to" | "or") && is_number(i + 1) && !is_number(i + 2);
         let text = match parts(run).as_deref() {
             Some([hour @ 1..=12, minute @ 10..=59]) if meridiem => Some(format!("{hour}:{minute}")),
-            Some(p) if p.len() >= 3 && p.iter().all(|v| *v < 10) && !unit(i) => {
+            Some(p) if p.len() >= 3 && p.iter().all(|v| *v < 10) && !unit(i) && !restated_range => {
                 Some(p.iter().map(u64::to_string).collect())
             }
             _ => None,
@@ -691,6 +693,7 @@ mod tests {
             "There were around twenty thirty people.",
             "lands at seven oh five p.m.",
             "It happened in nineteen oh five.",
+            "more than four three four to five words",
         ] {
             assert_eq!(apply(s), s, "must not merge: {s}");
         }
@@ -720,6 +723,7 @@ mod tests {
             ("twenty twenty one was a year", "2021 was a year"),
             ("pi is three point one four", "pi is 3.14"),
             ("call five five five zero one two three", "call 5550123"),
+            ("pages one two three to one two five", "pages 123 to 125"),
             ("eleven fifty nine p m", "11:59 p.m."),
             ("Of the twenty, five failed.", "Of the 20, 5 failed."),
             ("ten to two hundred files", "10 to 200 files"),
