@@ -780,7 +780,7 @@ impl Engine {
         let active = worker.as_mut().filter(|active| {
             active.grammar
                 && text.len() <= GRAMMAR_LIMIT
-                && text.split_whitespace().nth(2).is_some()
+                && text.split_whitespace().nth(5).is_some()
         })?;
         let epoch = active.epoch;
         let cancelled = || self.cancelled(epoch) || external_cancelled();

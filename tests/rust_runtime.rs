@@ -413,31 +413,43 @@ while head := sys.stdin.buffer.read(4):
     let engine = Engine::new(config.clone(), temp.path().to_owned());
     let fix = |text: &str| engine.fix_grammar(text.into(), &config, &|| false);
     engine.ensure().unwrap();
-    assert_eq!(fix("He go to school."), "He go to school.");
+    assert_eq!(
+        fix("He go to school every day."),
+        "He go to school every day."
+    );
     engine.stop();
     engine.prepare();
 
     install_grammar(&temp);
     engine.ensure().unwrap();
-    assert_eq!(fix("He go to school."), "He goes to school.");
-    assert_eq!(fix("He go"), "He go");
+    assert_eq!(
+        fix("He go to school every day."),
+        "He goes to school every day."
+    );
+    assert_eq!(fix("He go to school today."), "He go to school today.");
     let current = Config {
         prompt: "He go".into(),
         ..config.clone()
     };
     assert_eq!(
-        engine.fix_grammar("He go to school.".into(), &current, &|| false),
-        "He go to school."
+        engine.fix_grammar("He go to school every day.".into(), &current, &|| false),
+        "He go to school every day."
     );
 
     let started = Instant::now();
     assert_eq!(fix("He go to a slow school."), "He go to a slow school.");
     assert!(started.elapsed() < Duration::from_millis(390));
     assert_eq!(engine.transcribe(&[1, 0]).unwrap(), "heard");
-    assert_eq!(fix("He go to school."), "He goes to school.");
+    assert_eq!(
+        fix("He go to school every day."),
+        "He goes to school every day."
+    );
 
     for _ in 0..20 {
-        assert_eq!(fix("He go and crash it."), "He go and crash it.");
+        assert_eq!(
+            fix("He go and crash it again."),
+            "He go and crash it again."
+        );
         engine.ensure().unwrap();
         assert_eq!(engine.transcribe(&[1, 0]).unwrap(), "heard");
     }
@@ -899,7 +911,7 @@ while head := sys.stdin.buffer.read(4):
     size, = struct.unpack('<I', head)
     if size < 1 << 31:
         sys.stdin.buffer.read(size * 2)
-        send({'text': 'He go home now. She stays. They go to school'})
+        send({'text': 'He go home right now today. She stays. They go to school'})
         continue
     event(sys.stdin.buffer.read(size - (1 << 31)).decode())
     send({'edits': []})
@@ -914,11 +926,11 @@ while head := sys.stdin.buffer.read(4):
     let audio = [[0, 64].repeat(3 * RATE), vec![0; RATE]].concat();
     let clean = |heard: &Transcription| Some(heard.text.clone());
     transcribe_eager(&engine, &audio, 15, clean).unwrap();
-    assert_eq!(event(&events), "He go home now.");
-    assert_eq!(event(&events), "He go home now. She stays.");
+    assert_eq!(event(&events), "He go home right now today.");
+    assert_eq!(event(&events), "He go home right now today. She stays.");
     assert_eq!(
         event(&events),
-        "He go home now. She stays. They go to school"
+        "He go home right now today. She stays. They go to school"
     );
     events.set_nonblocking(true).unwrap();
     assert!(events.recv(&mut [0]).is_err());
