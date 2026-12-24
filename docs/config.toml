@@ -11,7 +11,7 @@ pause_media = true  # music and videos continue when you finish
 # Opt-in modifier polling on already-readable Linux keyboard devices.
 # Wait 50–1500 ms for release; unreadable keyboards retain the 180 ms wait.
 modifier_release_guard = false
-threads = 4
+threads = 4  # default: 4, or the number of processors if that is lower
 dictation_shortcut = "Alt+Space"
 dictation_mode = "toggle"  # "hold" requires native niri press/release bindings
 cancel_shortcut = "Mod+Ctrl+Escape"
@@ -33,7 +33,8 @@ fuzzy_tolerance = 0.18
 
 # Learn a word after you correct it in pasted text and copy the result. The next
 # dictation compares that copy with the last five dictations, kept only in memory.
-# Two corrections save the word; three start the automatic replacement.
+# Two corrections save the word; three start the automatic replacement. A pair of
+# everyday words, such as "grammar correction", is replaced after two.
 # Needs paste = true.
 # Learned replacements follow auto_correct and run after the rules below.
 learn_words = true
@@ -89,14 +90,14 @@ history_enabled = false
 spoken_commands = false
 remove_restarts = false
 format_numbers = true
-fix_grammar = true  # agreement, verb forms, plurals, a/an, sound-alikes; downloads 440 MB once; stops after about 100 ms and keeps the fixes found
+fix_grammar = true  # agreement, verb forms, plurals, a/an, sound-alikes; downloads 440 MB once, about 120 MB more memory while loaded; stops after about 100 ms and keeps the fixes found
 capitalize_after_filler = false
 
 # The confidence gate is experimental until calibrated on your speech.
 # Missing confidence prevents fuzzy correction when confidence_filtering is on.
 confidence_filtering = false
 confidence_threshold = -1.0
-# Only one retry, and only when an energy gate detects sustained audible input.
+# Listens once more when there was sound but no text.
 soft_speech_retry = true
 
 # Advanced CPU runtime experiments. Unified uses 128 features and 110M models use 80.

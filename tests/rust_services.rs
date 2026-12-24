@@ -5,6 +5,7 @@ use hype_flow::{
 };
 use serde_json::json;
 use std::{
+    cell::Cell,
     env, fs,
     io::{BufRead, BufReader, Write},
     os::unix::{fs::PermissionsExt, net::UnixListener},
@@ -291,6 +292,56 @@ fn exercise_services(root: &Path) {
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "unsaved");
     fs::write(&clipboard, "previous").unwrap();
 
+    let pressed_mid_paste = |copied: Option<&str>| {
+        write_focus(2);
+        for name in ["spawned", "typing"] {
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        let polls = [Cell::new(0), Cell::new(0)];
+        let paused = || {
+            let typed = fs::read_to_string(&typing).unwrap_or_default();
+            let spawned = fs::read_to_string(root.join("spawned")).unwrap_or_default();
+            if !spawned.contains("niri") {
+                return false;
+            }
+            let poll = &polls[usize::from(!typed.is_empty())];
+            poll.set(poll.get() + 1);
+            let held = poll.get() <= 4;
+            if held {
+                assert!(!typed.contains("Return"));
+                assert!(!typed.is_empty() || fs::read_to_string(&focus).unwrap().contains('2'));
+                if let Some(copied) = copied {
+                    fs::write(&clipboard, copied).unwrap();
+                }
+            }
+            held
+        };
+        let message = output::deliver_guarded_until(
+            "waits",
+            Some(&firefox),
+            true,
+            false,
+            true,
+            false,
+            Instant::now(),
+            &mut None,
+            paused,
+            || false,
+        )
+        .unwrap();
+        (message, polls.map(|poll| poll.get() > 4))
+    };
+    let (message, waited) = pressed_mid_paste(None);
+    assert_eq!((message.as_str(), waited), ("Pasted and sent", [true; 2]));
+    output::finish_pending();
+    let (message, waited) = pressed_mid_paste(Some("copied meanwhile"));
+    assert!(message.starts_with("Not pasted"), "{message}");
+    assert_eq!(waited, [true, false]);
+    assert!(!typing.exists());
+    assert_eq!(fs::read_to_string(&clipboard).unwrap(), "copied meanwhile");
+    write_focus(1);
+    fs::write(&clipboard, "previous").unwrap();
+
     let copied_as = || fs::read_to_string(root.join("copied-as")).unwrap();
     let read_back = |text: &str| {
         fs::write(&clipboard, text).unwrap();
@@ -304,6 +355,7 @@ fn exercise_services(root: &Path) {
             false,
             Instant::now(),
             &mut copied,
+            || false,
             || false,
         )
         .unwrap();

@@ -251,6 +251,7 @@ impl Config {
             }
             None => Self::default(),
         };
+        values.max_piece_seconds = values.max_piece_seconds.min(30);
         values.validate()?;
         values.model = resolve_path(&values.model)?;
         values.server = resolve_path(&values.server)?;

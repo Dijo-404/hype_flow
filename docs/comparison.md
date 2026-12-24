@@ -1,7 +1,32 @@
 # Hype Flow compared with open-source dictation and ASR projects
 
+## Today, next to Wispr Flow
+
+Checked on 2026-12-24 against Hype Flow commit `b1a7aa3`. The Wispr Flow column repeats
+what its own pages say. We did not run Wispr Flow, so accuracy, delay and its memory
+use are not compared.
+
+|                           | Hype Flow                                                                                                                 | Wispr Flow                                                                                                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where speech is processed | On your computer. The speech worker has no network when bubblewrap is available                                           | "Transcription always occurs on the cloud" ([data controls](https://wisprflow.ai/data-controls))                                                                                                        |
+| Without internet          | Works after the models are downloaded                                                                                     | "transcription requires an internet connection" ([what is Flow](https://docs.wisprflow.ai/articles/2772472373-what-is-flow))                                                                            |
+| Systems                   | Linux x86_64 with niri                                                                                                    | Mac, Windows, Linux x86_64, iPhone, iPad and Android ([requirements](https://docs.wisprflow.ai/articles/1036674442-supported-devices-and-system-requirements), [pricing](https://wisprflow.ai/pricing)) |
+| Shortcut in niri          | Setup adds it to your niri config                                                                                         | You add the command to your compositor config ([Linux guide](https://docs.wisprflow.ai/articles/6478598909-using-flow-with-linux-wsl-and-terminal-applications))                                        |
+| Languages                 | English                                                                                                                   | More than 100 ([what is Flow](https://docs.wisprflow.ai/articles/2772472373-what-is-flow))                                                                                                              |
+| Text cleanup              | Filler words, repeated words, small grammar mistakes, numbers as digits. False starts and spoken punctuation are optional | Filler words, punctuation and spoken self-corrections ([what is Flow](https://docs.wisprflow.ai/articles/2772472373-what-is-flow))                                                                      |
+| Price                     | Free, MIT License                                                                                                         | Free plan with limited words per week. Pro costs $15 a month, or $12 when billed yearly ([pricing](https://wisprflow.ai/pricing))                                                                       |
+| First download            | About 1 GB, mostly models                                                                                                 | About 320 MB on Linux ([requirements](https://docs.wisprflow.ai/articles/1036674442-supported-devices-and-system-requirements))                                                                         |
+| Memory                    | About 1 GB at the peak on CPUs with AVX-VNNI or AVX-512 VNNI ([status](status.md#grammar-fixes))                          | No Linux figure on its requirements page                                                                                                                                                                |
+
+## About the report below
+
 Date: 2026-11-23. Branch: `migrate/rust-gtk4` (commit `9f647ec`).
-References: the clones in `/home/dj/tmp-whisper`.
+References: local clones of the projects named below.
+
+Sections 1 to 11 describe that commit and are kept as a record. Many findings have been
+acted on since: fuzzy matching is off by default, silence returns no text, pieces are
+decoded while you speak, and history, number formatting and learned words exist.
+[status.md](status.md) says what was done. [config.toml](config.toml) has today's defaults.
 
 This report compares Hype Flow with sixteen reference projects. It lists what
 Hype Flow already matches, the defects found while comparing, and a ranked list
@@ -11,7 +36,7 @@ privacy-preserving; cloud features were excluded.
 ## Contents
 
 1. [Method and evidence levels](#1-method-and-evidence-levels)
-2. [Hype Flow baseline](#2-hype-flow-baseline)
+2. [Hype Flow baseline](#2-hype-flow-baseline-before-the-accuracy-and-memory-work)
 3. [Summary](#3-summary)
 4. [Defects and gaps found in Hype Flow](#4-defects-and-gaps-found-in-hype-flow)
 5. [Where Hype Flow already matches or leads](#5-where-hype-flow-already-matches-or-leads)
@@ -83,7 +108,7 @@ Coverage limits:
 | Lifecycle  | Model loads on first use. Idle unload after 0/5/10/15/30/60 minutes. Cancellation by epoch. Loaded process-tree PSS is about 1.44 GB; model-free about 28 MB.                                                                       |
 | Cleanup    | Filler removal, user corrections (`a -> b`), optional repetition removal (`src/cleanup.rs`). Fuzzy vocabulary matching uses Soundex and Levenshtein with tolerance 0.18. Case is preserved.                                         |
 | Vocabulary | Hotwords are converted to SentencePiece BPE. Words beginning with `:` are dropped (`src/vocabulary.rs:100`).                                                                                                                        |
-| Output     | `wl-copy` plus `wtype` Ctrl+V (Shift+Insert in terminals). The clipboard is restored after 3 s, guarded by a generation counter. Also: niri focus check, PRIMARY selection, optional trailing space and Enter (`src/output.rs`). |
+| Output     | `wl-copy` plus `wtype` Ctrl+V (Shift+Insert in terminals). The clipboard is restored after 800 ms, guarded by a generation counter. Also: niri focus check, PRIMARY selection, optional trailing space and Enter (`src/output.rs`). |
 | Control    | GApplication D-Bus actions `toggle` and `cancel`, bound in niri (`docs/niri.kdl`). Toggle only, no push-to-talk.                                                                                                                    |
 | UI         | GTK4 layer-shell overlay and notch, and a settings window. A "Copy original" action recovers the text before cleanup.                                                                                                               |
 | Evaluation | The Rust and Python word-level evaluators used an 88-word smoke corpus.                                                                                                                                                             |
@@ -908,15 +933,16 @@ leading-silence, interior-pause, and long-form behavior.
 ### Remaining work
 
 - **5, 9–12, 15.** Repeat the exploratory decoder, VAD and memory comparisons
-  on the default CTC model. Measure runtime toggles one at a time, compare the
+  on the default Unified model. Measure runtime toggles one at a time, compare the
   Silero exports, and validate confidence thresholds on models that provide
   token probabilities. Test live capture underruns and stop-to-paste latency
   in VS Code, a terminal, and a browser. Check for stop-cue leakage while the
   speakers and microphone are active.
-- **17, 18.** Edit learning still needs reliable AT-SPI text access. The
+- **17, 18.** Hype Flow now learns from corrected text that you copy, without
+  AT-SPI. Watching edits in the text field itself still needs it. The
   installed niri 26.04 rejects press/release bindings, and this account has
   no readable evdev devices for verifying a hold-to-talk fallback.
-- **20–24.** The 110M TDT and CTC profiles ship, with CTC selected by default.
+- **20–24.** The 110M TDT and CTC profiles ship as options; Unified is the default.
   Additional engines such as Bark int4 and OpenVINO remain research. A sherpa
   upgrade still needs matching C bindings and a paired evaluation. Local LLM
   cleanup, batch decoding, and per-stream hotwords remain optional.

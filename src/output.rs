@@ -49,6 +49,8 @@ const TERMINALS: &[&str] = &[
 ];
 const RESTORE_DELAY: Duration = Duration::from_secs(3);
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(3);
+const RELEASE_MINIMUM: Duration = Duration::from_millis(50);
+const RELEASE_FALLBACK: Duration = Duration::from_millis(180);
 const COPIED_TEXT_LIMIT: usize = 20_000;
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 struct Selection {
@@ -430,15 +432,21 @@ fn modifiers_down(keyboards: &[File]) -> Option<bool> {
 
 fn wait_release(
     probe: impl Fn() -> Option<bool>,
+    paused: &impl Fn() -> bool,
     cancelled: &impl Fn() -> bool,
-    minimum: Duration,
+    mut minimum: Duration,
     maximum: Duration,
-    fallback: Duration,
+    mut fallback: Duration,
 ) -> Result<()> {
-    let started = Instant::now();
+    let mut started = Instant::now();
     let mut readable = true;
     loop {
         ensure!(!cancelled(), "Clipboard delivery cancelled");
+        if paused() {
+            (started, minimum, fallback) = (Instant::now(), RELEASE_MINIMUM, RELEASE_FALLBACK);
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
         let held = if readable { probe() } else { None };
         readable &= held.is_some();
         let elapsed = started.elapsed();
@@ -457,15 +465,17 @@ fn wait_release(
 fn wait_for_modifiers(
     enabled: bool,
     stopped: Instant,
+    paused: &impl Fn() -> bool,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     let keyboards = enabled.then(keyboard_devices).flatten();
     wait_release(
         || keyboards.as_deref().and_then(modifiers_down),
+        paused,
         cancelled,
-        Duration::from_millis(50).saturating_sub(stopped.elapsed()),
+        RELEASE_MINIMUM.saturating_sub(stopped.elapsed()),
         Duration::from_millis(1500),
-        Duration::from_millis(180).saturating_sub(stopped.elapsed()),
+        RELEASE_FALLBACK.saturating_sub(stopped.elapsed()),
     )
 }
 
@@ -486,6 +496,7 @@ pub fn deliver(
         false,
         Instant::now(),
         &mut None,
+        || false,
         cancelled,
     )
 }
@@ -500,6 +511,7 @@ pub fn deliver_guarded_until(
     modifier_release_guard: bool,
     stopped: Instant,
     copied: &mut Option<String>,
+    paused: impl Fn() -> bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<String> {
     ensure!(!cancelled(), "Clipboard delivery cancelled");
@@ -515,27 +527,43 @@ pub fn deliver_guarded_until(
         copy_text(&transcript, true)?;
         return Ok("Copied".to_owned());
     }
-    let waited = wait_for_modifiers(modifier_release_guard, stopped, &cancelled);
+    let settle = || wait_for_modifiers(modifier_release_guard, stopped, &paused, &cancelled);
+    let waited = settle();
     if cancelled() {
         restore_after_paste(previous, transcript, &mut selection, false);
         bail!("Clipboard delivery cancelled");
     }
     waited?;
     let id = target.and_then(window_id);
-    let focused = || id.is_some_and(|id| same_focus(id) || refocus(id));
     let app_id = target
         .and_then(|window| window.get("app_id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
     let terminal = is_terminal(app_id);
     let shift_insert = use_shift_insert(app_id);
-    if !shift_insert && !still_selected(&transcript, false) {
+    let focused = || {
+        id.is_some_and(|id| {
+            loop {
+                let there = same_focus(id) || !paused() && refocus(id);
+                if !paused() {
+                    return there;
+                }
+                if settle().is_err() || !still_selected(&transcript, shift_insert) {
+                    return false;
+                }
+            }
+        })
+    };
+    let unpasted = || {
+        if still_selected(&transcript, false) {
+            "Copied · paste it where you need it".to_owned()
+        } else {
+            "Not pasted · copy it in Hype Flow under General".to_owned()
+        }
+    };
+    if !shift_insert && !(still_selected(&transcript, false) && focused()) {
         copy_text(&transcript, true)?;
-        return Ok("Not pasted · copy it in Hype Flow under General".to_owned());
-    }
-    if !shift_insert && !focused() {
-        copy_text(&transcript, true)?;
-        return Ok("Copied · paste it where you need it".to_owned());
+        return Ok(unpasted());
     }
     ensure!(!cancelled(), "Clipboard delivery cancelled");
     if shift_insert {
@@ -554,7 +582,7 @@ pub fn deliver_guarded_until(
         })();
         restore_after_paste(previous_primary, transcript.clone(), &mut primary, true);
         if !pasted? {
-            return Ok("Copied · paste it where you need it".to_owned());
+            return Ok(unpasted());
         }
     } else if terminal {
         type_keys(
@@ -573,7 +601,7 @@ pub fn deliver_guarded_until(
     restore_after_paste(previous, transcript, &mut selection, false);
     let submitted = if press_enter && !terminal {
         thread::sleep(Duration::from_millis(50));
-        if !cancelled() && id.is_some_and(same_focus) && !cancelled() {
+        if settle().is_ok() && id.is_some_and(same_focus) && !cancelled() {
             type_keys(&["-k", "Return"], &cancelled)?;
             true
         } else {
@@ -613,9 +641,39 @@ mod modifier_tests {
     #[test]
     fn modifier_wait_requires_release_and_honors_cancellation() {
         let timeout = Duration::from_millis(25);
-        assert!(wait_release(|| Some(true), &|| false, Duration::ZERO, timeout, timeout).is_err());
-        assert!(wait_release(|| Some(false), &|| true, Duration::ZERO, timeout, timeout).is_err());
-        assert!(wait_release(|| Some(false), &|| false, Duration::ZERO, timeout, timeout).is_ok());
+        assert!(
+            wait_release(
+                || Some(true),
+                &|| false,
+                &|| false,
+                Duration::ZERO,
+                timeout,
+                timeout
+            )
+            .is_err()
+        );
+        assert!(
+            wait_release(
+                || Some(false),
+                &|| false,
+                &|| true,
+                Duration::ZERO,
+                timeout,
+                timeout
+            )
+            .is_err()
+        );
+        assert!(
+            wait_release(
+                || Some(false),
+                &|| false,
+                &|| false,
+                Duration::ZERO,
+                timeout,
+                timeout
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -624,6 +682,7 @@ mod modifier_tests {
         let fallback = Duration::from_millis(15);
         wait_release(
             || None,
+            &|| false,
             &|| false,
             Duration::ZERO,
             Duration::from_secs(1),
@@ -634,10 +693,23 @@ mod modifier_tests {
     }
 
     #[test]
+    fn a_paused_paste_waits_for_the_key_release_however_long_it_takes() {
+        let started = Instant::now();
+        let paused = || started.elapsed() < Duration::from_millis(100);
+        let probe = || {
+            assert!(!paused());
+            Some(false)
+        };
+        let timeout = Duration::from_millis(80);
+        wait_release(probe, &paused, &|| false, Duration::ZERO, timeout, timeout).unwrap();
+        assert!(!paused());
+    }
+
+    #[test]
     fn fallback_wait_counts_from_the_stop_shortcut() {
         let started = Instant::now();
         let stopped = started.checked_sub(Duration::from_secs(1)).unwrap();
-        wait_for_modifiers(false, stopped, &|| false).unwrap();
+        wait_for_modifiers(false, stopped, &|| false, &|| false).unwrap();
         assert!(started.elapsed() < Duration::from_millis(180));
     }
 }

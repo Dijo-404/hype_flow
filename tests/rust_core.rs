@@ -10,6 +10,19 @@ use hype_flow::{
 };
 
 #[test]
+fn the_annotated_config_lists_the_defaults() {
+    let documented: toml::Table = toml::from_str(include_str!("../docs/config.toml")).unwrap();
+    let defaults = Config {
+        threads: 4,
+        ..Config::default()
+    };
+    let mut listed = toml::Table::try_from(&defaults).unwrap();
+    listed.retain(|key, _| !["model", "server", "feature_dim"].contains(&key));
+    assert!(documented.keys().eq(listed.keys()));
+    assert_eq!(Config::from_table(documented).unwrap(), defaults);
+}
+
+#[test]
 fn cleanup_matches_regression_fixtures() {
     #[derive(serde::Deserialize)]
     struct Case {
@@ -301,6 +314,8 @@ fn check_config_paths(root: &std::path::Path) {
     let unified = Config::load().unwrap();
     assert!(unified.model.ends_with("/models/parakeet-unified-en-int8"));
     assert_eq!(unified.feature_dim, 128);
+    fs::write(&path, "max_piece_seconds = 60\n").unwrap();
+    assert_eq!(Config::load().unwrap().max_piece_seconds, 30);
     for (input, field) in [
         ("threads = true\n", "threads"),
         ("unknown = 1\n", "Unknown settings"),
@@ -314,7 +329,7 @@ fn check_config_paths(root: &std::path::Path) {
         ("model_variant = \"remote\"", "model_variant"),
         ("dictation_mode = \"always\"", "dictation_mode"),
         ("confidence_threshold = nan", "confidence_threshold"),
-        ("max_piece_seconds = 31", "max_piece_seconds"),
+        ("max_piece_seconds = 4", "max_piece_seconds"),
         ("feature_dim = 64", "feature_dim"),
         ("provider = \"cuda\"", "CPU provider"),
     ] {

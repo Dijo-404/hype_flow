@@ -208,7 +208,15 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
         try:
             wait(lambda: group.has_action("toggle") and phase("idle"), "ready actions")
             assert not worker_started(), "Speech worker started before dictation"
-            for name in ("toggle", "cancel", "show", "copy-last", "copy-raw", "quit"):
+            for name in (
+                "toggle",
+                "cancel",
+                "show",
+                "copy-last",
+                "copy-raw",
+                "paste-last",
+                "quit",
+            ):
                 assert group.has_action(name), name
             short_capture.touch()
             group.activate_action("toggle", None)
@@ -317,6 +325,20 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
                 ),
                 "original recovery",
             )
+            editor.get_buffer().set_text("")
+            group.activate_action("paste-last", None)
+            wait(lambda: text() == "OpenAI hello.", "last transcript pasted again")
+            editor.get_buffer().set_text("")
+            for _ in range(2):
+                group.activate_action("toggle", None)
+                wait(lambda: phase("recording"), "overlapping recording")
+                wait(lambda: state()[3] >= 0.35, "overlapping recording duration")
+                group.activate_action("toggle", None)
+                wait(lambda: phase("transcribing"), "overlapping decode")
+                time.sleep(0.32)
+            wait(lambda: phase("done"), "overlapping dictations finish")
+            wait(lambda: text() == "OpenAI hello." * 2, "both dictations pasted")
+            editor.get_buffer().set_text("OpenAI hello.")
             worker = worker_log.stat().st_ino
             group.activate_action("toggle", None)
             wait(lambda: phase("recording"), "recording before the microphone fails")

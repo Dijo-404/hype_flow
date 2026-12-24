@@ -3,6 +3,30 @@
 Hype Flow uses sherpa-onnx with NVIDIA Parakeet Unified English 0.6B INT8. The native
 GTK desktop also supports the 110M CTC and transducer exports.
 
+## Licenses at a glance
+
+Hype Flow is published as source code only. Setup and the app download the models and the runtime from the addresses below, so Hype Flow does not redistribute them.
+
+| Part                                       | How it reaches you                                                     | License                   | Text                                                                                                            |
+| ------------------------------------------ | ---------------------------------------------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Parakeet Unified EN 0.6B and its tokenizer | Downloaded. Float weights of 29 convolutions are in the encoder recipe | NVIDIA Open Model License | [nvidia-open-model.txt](licenses/nvidia-open-model.txt)                                                         |
+| Parakeet TDT-CTC 110M                      | Downloaded if you choose it                                            | CC BY 4.0                 | [creativecommons.org](https://creativecommons.org/licenses/by/4.0/legalcode)                                    |
+| sherpa-onnx 1.13.8                         | Downloaded. The bindings derive from its C header                      | Apache 2.0                | [sherpa-onnx.txt](licenses/sherpa-onnx.txt)                                                                     |
+| ONNX Runtime 1.28.2                        | Downloaded with sherpa-onnx                                            | MIT                       | [onnxruntime.txt](licenses/onnxruntime.txt)                                                                     |
+| Silero VAD, the voice detector             | Downloaded                                                             | MIT                       | [silero-vad.txt](licenses/silero-vad.txt)                                                                       |
+| GTCRN, for noise suppression               | Downloaded                                                             | MIT                       | [gtcrn.txt](licenses/gtcrn.txt)                                                                                 |
+| Edge-Punct-Casing, the punctuation model   | Downloaded                                                             | Apache 2.0                | [sherpa-onnx.txt](licenses/sherpa-onnx.txt)                                                                     |
+| gector-bert-en, the grammar model          | Downloaded. The grammar recipe derives from it                         | Apache 2.0                | [notice](licenses/gector-bert-en.txt), [sherpa-onnx.txt](licenses/sherpa-onnx.txt)                              |
+| SCOWL word list                            | In the binary                                                          | SCOWL terms               | [english_words.LICENSE](../assets/english_words.LICENSE)                                                        |
+| Common-word list                           | In the binary                                                          | MIT                       | [common_words.LICENSE](../assets/common_words.LICENSE)                                                          |
+| Code from OpenWhispr, Handy and Voxtype    | In the binary                                                          | MIT                       | [openwhispr.txt](licenses/openwhispr.txt), [handy.txt](licenses/handy.txt), [voxtype.txt](licenses/voxtype.txt) |
+| Whisper English normalizer                 | In the evaluator only                                                  | MIT                       | [LICENSE](../tools/normalizers/LICENSE)                                                                         |
+| GTK4 Layer Shell                           | `make install` copies the library from your system                     | MIT                       | [gtk4-layer-shell.txt](licenses/gtk4-layer-shell.txt)                                                           |
+
+sherpa-onnx.txt holds the unchanged Apache License 2.0 text, so it also serves the two Apache models.
+
+If you give someone a built binary, also ship [NOTICE](../NOTICE), the files above that say "In the binary" or "recipe", and the notices of the Rust crates in `Cargo.lock`, which are linked in. According to their metadata, all crates used on Linux x86_64 have permissive licenses (MIT, Apache 2.0, BSD, ISC, Zlib, Unicode, Unlicense, CDLA-Permissive 2.0). If you also pass on the runtime libraries, add ONNX Runtime's [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt) and those of the libraries inside sherpa-onnx. The runtime archive contains none of them.
+
 ## OpenWhispr reference
 
 Reference checkout: `007826d936af15e89291c1106042f1b280a75933`.
@@ -13,7 +37,7 @@ The Unified profile and its four required model files follow `src/models/modelRe
 
 The reference disables hotword boosting for Parakeet Unified because its benefit has not been validated and high scores damaged recognition (`src/utils/sherpaHotwords.js`). Hype Flow exposes it at the user's request, using the [documented transducer hotword path](https://k2-fsa.github.io/sherpa/onnx/hotwords/index.html): `modified_beam_search`, four active paths, BPE encoding, and a bounded score of 0.5–3.0 (default 1.5). An empty list or disabled boost keeps greedy decoding. This is native decoder biasing, not a guarantee that Unified recognizes a listed term more accurately.
 
-The Rust cleanup code ports the previous Python implementation's configured corrections, vocabulary capitalization, explicit word filters, and adjacent repeated-word removal. Corrections, default filler filtering and repeated-word removal are enabled by default. The original recognition remains recoverable.
+The optional similar-word matching in `src/cleanup.rs` started as a port of Handy's `apply_custom_words`. The Rust cleanup code ports the previous Python implementation's configured corrections, vocabulary capitalization, explicit word filters, and adjacent repeated-word removal. Corrections, default filler filtering and repeated-word removal are enabled by default. The original recognition remains recoverable.
 
 Linux paste routing also follows `src/helpers/clipboard.js` at the reference commit above: VS Code and Cursor use Shift+Insert with the transcript available in both clipboard selections. Hype Flow restores each selection independently and retains its cancellation and focus checks. This route also covers VSCodium.
 
@@ -33,7 +57,7 @@ The quantized export comes from the official [sherpa-onnx ASR model release](htt
 - Installed model files: **663,043,117 bytes** total (663 MB decimal, approximately 632 MiB).
 - Encoder: 654,040,552 bytes; decoder: 7,257,753 bytes; joiner: 1,735,860 bytes; tokens: 8,952 bytes.
 
-On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder from the verified archive, using `assets/unified-encoder.recipe.bz2`. It writes `encoder.int8.onnx` (526,091 bytes) and `encoder.weights` (653,524,992 bytes), and checks both, one after the other, against SHA-256 `f7d0656c02a3f673f7da3eeb90054c29343b7d2e16b0fc628a77422afaae8558`. Other CPUs keep the published file, because signed INT8 weights lose accuracy there. `tools/rebuild-encoder.py` writes the recipe:
+On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder from the verified archive, using `assets/unified-encoder.recipe.bz2`. It writes `encoder.int8.onnx` (526,091 bytes) and `encoder.weights` (653,524,992 bytes), and checks the two files, read one after the other, against SHA-256 `f7d0656c02a3f673f7da3eeb90054c29343b7d2e16b0fc628a77422afaae8558`. Other CPUs keep the published file, because signed INT8 weights lose accuracy there. `tools/rebuild-encoder.py` writes the recipe:
 
 - The 217 matrix products and 48 pointwise convolutions keep the published INT8 weights, moved from uint8 to int8 for the VNNI kernels. The query, key and value products of each layer share one quantized input.
 - The padding masks are gone. They are always true for one recording that fills the whole input, which is how the worker calls the model.
@@ -45,7 +69,7 @@ On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder from the verif
 
 Setup upgrades a published encoder, or the 654,756,023-byte signed INT8 encoder of earlier builds, without a download. When the weights are already current and only the graph is older, it replaces just `encoder.int8.onnx`, after checking both files. The 4-bit encoder of earlier builds has lost the INT8 weights, so replacing it downloads the 501 MB archive again. Setup checks free disk space first, replaces the model only after the checksum passes, then deletes the old encoder. If the download fails, the old model files are kept, but this version does not dictate until setup succeeds, because it needs the new speech worker.
 
-Vocabulary support additionally downloads a 251,056-byte [SentencePiece tokenizer](https://huggingface.co/eschmidbauer/parakeet-unified-en-0.6b-onnx/blob/7a16ff98b72e5b0beba6f182a5357c704d977b15/onnx_int8/tokenizer.model) from the community ONNX export at revision `7a16ff98b72e5b0beba6f182a5357c704d977b15`. Its SHA-256 is `07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9`. Setup verifies the checksum and checks its complete piece inventory against the installed `tokens.txt`, excluding the transducer blank. A bounded protobuf reader extracts the original SentencePiece scores into a 9,961-byte `bpe.vocab`. Total installed model files remain below 1 GB at **663,053,078 bytes**, or **663,063,609 bytes** with the rebuilt encoder; the tokenizer download stays in the setup cache. The resource comes from the same Parakeet model family; governing model terms remain linked above.
+Vocabulary support additionally downloads a 251,056-byte [SentencePiece tokenizer](https://huggingface.co/eschmidbauer/parakeet-unified-en-0.6b-onnx/blob/7a16ff98b72e5b0beba6f182a5357c704d977b15/onnx_int8/tokenizer.model) from the community ONNX export at revision `7a16ff98b72e5b0beba6f182a5357c704d977b15`. Its SHA-256 is `07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9`. The export names the same NVIDIA Open Model License. Setup verifies the checksum and checks its complete piece inventory against the installed `tokens.txt`, excluding the transducer blank. A bounded protobuf reader extracts the original SentencePiece scores into a 9,961-byte `bpe.vocab`. Total installed model files remain below 1 GB at **663,053,078 bytes**, or **663,063,609 bytes** with the rebuilt encoder; the tokenizer download stays in the setup cache. The resource comes from the same Parakeet model family; governing model terms remain linked above.
 
 NVIDIA's reported 5.91% offline WER describes its upstream model evaluation, not a separately established accuracy guarantee for this INT8 export or the user's speech. [Handy's English recommendations](https://models.handy.computer/recommendations/) also select Unified for their English accuracy/speed targets. These support the model choice, not a universal claim that it beats every model on every workload.
 
@@ -59,6 +83,13 @@ Upstream: [sherpa-onnx v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/t
 - The Rust worker uses checked-in dynamic API bindings generated from the pinned C header. First-use setup stages the shipped worker; it does not compile C. No Python model framework, Torch, CUDA toolkit, or WebSocket dependency is needed.
 
 Sherpa-onnx's Apache 2.0 license: [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt). ONNX Runtime's MIT notice is retained at [licenses/onnxruntime.txt](licenses/onnxruntime.txt), from its [upstream license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE).
+
+## Voice detector and noise suppression
+
+Setup downloads both models from the sherpa-onnx releases and checks them against the SHA-256 values in `src/setup.rs`:
+
+- [Silero VAD](https://github.com/snakers4/silero-vad), `silero_vad.onnx`, 643,854 bytes. It finds speech when `cut_silence` is on, which is the default. Copyright 2020-present Silero Team, MIT: [licenses/silero-vad.txt](licenses/silero-vad.txt).
+- [GTCRN](https://github.com/Xiaobin-Rong/gtcrn), `gtcrn_simple.onnx`, 535,638 bytes. It runs only when `noise_suppression` is on; the default is off. Copyright 2024 Rong Xiaobin, MIT: [licenses/gtcrn.txt](licenses/gtcrn.txt).
 
 ## Punctuation model
 
@@ -74,16 +105,16 @@ The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onn
 
 **Fix small grammar mistakes** uses [proofbird/gector-bert-en](https://huggingface.co/proofbird/gector-bert-en) 2.5.0 at revision `354551555cd94befefccfabe3f77abc3a7641ca6`, an edit tagger under the Apache License 2.0.
 
-- The setting is on by default. Setup downloads the float `model.onnx` (433,118,060 bytes, SHA-256 `fe80ee10aa344b9aa3ffd8a11e1c8b7bc5fefca79df0e03d1599629b7cb47af3`), its vocabulary, labels, verb table and NOTICE. `src/setup.rs` pins every checksum.
-- Setup turns the float file into `model.int8.onnx` (109,064,963 bytes, SHA-256 `0a3bf00159dc25254221eda9b3eae22046be822a3cc8ada2ecef04e8e8c69e01`) with `assets/grammar.recipe.bz2`, then deletes it and the earlier og-gector-bert-en model. `tools/rebuild-grammar.py` writes the recipe.
+- The setting is on by default. Once the speech model is installed, the app downloads the float `model.onnx` (433,118,060 bytes, SHA-256 `fe80ee10aa344b9aa3ffd8a11e1c8b7bc5fefca79df0e03d1599629b7cb47af3`), its vocabulary, labels, verb table and NOTICE. `src/setup.rs` pins every checksum.
+- The app turns the float file into `model.int8.onnx` (109,064,963 bytes, SHA-256 `0a3bf00159dc25254221eda9b3eae22046be822a3cc8ada2ecef04e8e8c69e01`) with `assets/grammar.recipe.bz2`, then deletes it and the earlier og-gector-bert-en model. `tools/rebuild-grammar.py` writes the recipe.
 - The speech worker runs the model through the bundled ONNX Runtime C API. `worker/src/grammar.rs` declares only the API entries it calls, with offsets taken from `onnxruntime_c_api.h` 1.28.2.
 - `RULES` in `src/grammar.rs` is the fixed list of allowed edits, each with its confidence limit and guards.
 
-The author asks for a visible credit, which the setting and the README carry. The upstream notice is kept in [licenses/gector-bert-en.txt](licenses/gector-bert-en.txt). The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt).
+The author asks for a visible credit, which the setting and the README carry. Its training text includes Wikipedia (© Wikipedia contributors, CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR) and European Parliament proceedings, as the [model page](https://huggingface.co/proofbird/gector-bert-en) states. The upstream notice is kept in [licenses/gector-bert-en.txt](licenses/gector-bert-en.txt). The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt).
 
 ## Handy and earlier Whisper backend
 
-Handy reference checkout: `4807c21a7bb9a3bf2d52578a9b541e165b6bc8b9`. The overlay follows `src-tauri/src/overlay.rs`: a layer-shell surface without keyboard focus or an exclusive zone. Handy's MIT license: [licenses/handy.txt](licenses/handy.txt).
+Handy reference checkout: `4807c21a7bb9a3bf2d52578a9b541e165b6bc8b9`. The recording capsule follows `src-tauri/src/overlay.rs`: a layer-shell surface without keyboard focus or an exclusive zone. Handy's MIT license: [licenses/handy.txt](licenses/handy.txt).
 
 The initial prototype used OpenWhispr's whisper.cpp release `0.0.11` with full large-v3 weights. Parakeet replaces that runtime as the default. Existing model downloads are left intact, and previous default config paths migrate in memory while custom paths and preferences are preserved. The earlier whisper.cpp MIT notice is retained at [licenses/whisper-cpp.txt](licenses/whisper-cpp.txt).
 
@@ -136,6 +167,9 @@ sources and runs them through Python only for benchmark scoring.
 `10k.txt`, derived from Peter Norvig's word frequency compilation. Rust embeds
 the list for vocabulary cleanup. See the [MIT license](../assets/common_words.LICENSE)
 and [source details](../assets/common_words.SOURCE).
+Norvig's [page](https://norvig.com/ngrams/) puts his code under the MIT License. It
+says that the data files are derived from the Google Web Trillion Word Corpus, and
+names no license for them.
 
 The conservative fuzzy gate and legitimate repeated-word exceptions follow
 Voxtype's design. Exact matches, unique-target matching, bounded spelling

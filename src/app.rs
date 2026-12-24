@@ -3,7 +3,7 @@ use crate::{
     backend::Engine,
     cleanup,
     config::{self, Config},
-    controller::Session,
+    controller::{DOUBLE_PRESS, Session, Transcript},
     feedback::{self, MediaPause},
     hook,
     learned::Learned,
@@ -21,16 +21,16 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-type Transcript = (String, String, Option<String>, bool, std::time::Instant);
 const SHORT_RECORDING: &str = "Recording too short · speak a little longer";
 const MICROPHONE_FAILED: &str = "Could not use the microphone · check that it is connected";
 const CUT_SHORT: &str = "Recording ended before you stopped it";
+const EARLIER_UNPASTED: &str = "Earlier text not pasted · copy it in Hype Flow under General";
 
 fn validate_recording_length(bytes: usize) -> Result<()> {
     anyhow::ensure!(bytes >= MIN_RECORDING_BYTES, "{SHORT_RECORDING}");
@@ -46,9 +46,9 @@ enum Event {
     Frame(u64, f64, f64),
     CaptureEnded(u64),
     CaptureStopped(u64),
-    ShortRecording(u64),
     Transcribed(u64, Result<Transcript>),
-    Delivered(u64, Result<String>),
+    Delivered(Result<String>),
+    PastedLast(Result<String>),
     Learned(u64, Vec<String>),
     Downloaded(String, Result<(String, String)>),
     Saved(Box<Config>, Result<()>),
@@ -74,13 +74,17 @@ struct AppState {
     values: Config,
     runtime: PathBuf,
     session: Session,
-    live: Arc<AtomicU64>,
     engine: Arc<Engine>,
     learned: Arc<Learned>,
     recorder: Option<Recorder>,
     recording_spool: Option<PathBuf>,
     workers: Vec<thread::JoinHandle<()>>,
     stop_pending: Option<Option<&'static str>>,
+    pressed: Instant,
+    held: bool,
+    paused: Arc<AtomicBool>,
+    unpasted: bool,
+    missed: Option<String>,
     target: Option<serde_json::Value>,
     media: MediaPause,
     home: Option<Rc<Home>>,
@@ -226,7 +230,24 @@ impl AppState {
 
     fn fail(&mut self, summary: &str, error: &anyhow::Error) {
         eprintln!("{summary}: {error:#}");
-        self.publish("error", summary, true, 0.0, 0.0);
+        self.report("error", summary);
+    }
+
+    fn report(&mut self, phase: &'static str, message: &str) {
+        if self.session.occupied() && (phase == "error" || message.contains(CUT_SHORT)) {
+            self.missed = Some(message.into());
+        }
+        if self.session.capturing() {
+            return;
+        }
+        if self.session.unfinished() {
+            self.publish("transcribing", "Transcribing", true, 0.0, 0.0);
+            return;
+        }
+        match self.missed.take() {
+            Some(missed) if phase != "error" => self.publish("error", &missed, true, 0.0, 0.0),
+            _ => self.publish(phase, message, phase != "idle", 0.0, 0.0),
+        }
     }
 
     fn settings_error(&self, error: &anyhow::Error) {
@@ -286,10 +307,7 @@ impl AppState {
                     if let Some(app) = weak.upgrade() {
                         let mut app = app.borrow_mut();
                         app.unloading.take();
-                        if matches!(app.session.phase, "idle" | "done" | "error")
-                            && !app.session.busy
-                            && app.recorder.is_none()
-                        {
+                        if !app.session.occupied() {
                             let reap = app.engine.stop_in_background();
                             app.workers.push(reap);
                             app.session.unloaded = true;
@@ -368,13 +386,38 @@ impl AppState {
                     });
                 });
             }
+            "paste-last" => {
+                let path = self.runtime.join("last-transcript.txt");
+                let text = fs::read_to_string(path).unwrap_or_default();
+                if text.is_empty() {
+                    if !self.session.occupied() {
+                        self.report("error", "Nothing to paste yet");
+                    }
+                    return;
+                }
+                let tx = self.tx.clone();
+                let values = self.values.clone();
+                let pressed = Instant::now();
+                self.workers.push(thread::spawn(move || {
+                    let result = output::deliver_guarded_until(
+                        &text,
+                        output::focused_window().as_ref(),
+                        true,
+                        values.trailing_space,
+                        false,
+                        values.modifier_release_guard,
+                        pressed,
+                        &mut None,
+                        || false,
+                        || tx.is_closed(),
+                    );
+                    let _ = tx.send_blocking(Event::PastedLast(result));
+                }));
+            }
             "retry-last" => self.retry("failed"),
             "retry-history" => self.retry("history"),
             "clear-recordings" => {
-                if !self.recovering
-                    && !self.session.busy
-                    && !matches!(self.session.phase, "starting" | "recording")
-                {
+                if !self.recovering && !self.session.occupied() {
                     let cleared = recovery::clear().context("Could not delete the recordings");
                     self.refresh_recent();
                     self.handle(Event::Notice(
@@ -387,17 +430,22 @@ impl AppState {
                     self.show();
                     return;
                 }
-                if !matches!(self.session.phase, "starting" | "recording") && !self.session.busy {
-                    if self.session.ready {
-                        self.start();
-                    } else {
-                        self.warm();
-                    }
+                self.pressed = Instant::now();
+                if self.session.capturing() {
+                    self.held |= self.stop_pending.take_if(|cut| cut.is_none()).is_some();
+                } else if self.session.ready {
+                    self.held = self.start();
+                } else if !self.session.occupied() {
+                    self.warm();
                 }
             }
             "release" => {
-                if matches!(self.session.phase, "starting" | "recording") {
+                self.pressed = Instant::now();
+                self.held = false;
+                if self.session.capturing() {
                     self.stop(None);
+                } else {
+                    self.paused.store(false, Ordering::Release);
                 }
             }
             "download" => self.download(),
@@ -407,15 +455,24 @@ impl AppState {
                     let _ = tx.send_blocking(Event::Notice(shortcuts::install()));
                 });
             }
-            "cancel" => self.cancel(),
+            "cancel" => {
+                self.pressed = Instant::now();
+                self.cancel();
+            }
             "toggle" => {
                 if !setup::assets_ready(&self.values) || self.downloading {
                     self.show();
                     return;
                 }
-                if matches!(self.session.phase, "starting" | "recording") {
-                    self.stop(None);
-                } else if self.session.busy {
+                let since = self.pressed.elapsed();
+                self.pressed = Instant::now();
+                if self.session.capturing() {
+                    if since < DOUBLE_PRESS
+                        || self.stop_pending.take_if(|cut| cut.is_none()).is_none()
+                    {
+                        self.stop(None);
+                    }
+                } else if self.session.busy || self.session.accidental(since) {
                     if self.session.phase != "idle" {
                         let last = self.last.clone();
                         self.publish(last.0, &last.1, true, last.3, last.4);
@@ -430,17 +487,23 @@ impl AppState {
         }
     }
 
-    fn start(&mut self) {
+    fn start(&mut self) -> bool {
         if self.recovering {
             if let Some(home) = &self.home {
                 home.fail("Still saving an interrupted recording. Try again in a moment.");
             }
-            return;
+            return false;
         }
+        let fresh = !self.session.unfinished();
         let Some(generation) = self.session.start() else {
-            return;
+            return false;
         };
-        self.live.store(generation, Ordering::Release);
+        if fresh {
+            self.unpasted = false;
+            self.missed = None;
+        }
+        self.held = false;
+        self.paused.store(true, Ordering::Release);
         self.stop_pending = None;
         self.engine.prepare();
         if self.values.pause_media {
@@ -500,6 +563,7 @@ impl AppState {
                 .and_then(|rules| cleanup::process_with_confidence("ready", &values, &[], &rules));
         }));
         self.publish("starting", "Opening microphone", true, 0.0, 0.0);
+        true
     }
 
     fn stop(&mut self, cut_short: Option<&'static str>) {
@@ -507,31 +571,33 @@ impl AppState {
             self.stop_pending.get_or_insert(cut_short);
             return;
         };
-        let Some(generation) = self.session.stop() else {
+        self.held &= cut_short.is_some();
+        self.paused.store(self.held, Ordering::Release);
+        let generation = self.session.generation;
+        let Some(cancelled) = self.session.stop(self.target.take(), cut_short.is_some()) else {
             return;
         };
         let engine = self.engine.clone();
         let learned = self.learned.clone();
         let values = self.values.clone();
-        let live = self.live.clone();
         let tx = self.tx.clone();
         let runtime = self.runtime.clone();
         let recording_epoch = engine.recording_epoch();
         let spool = self.recording_spool.take();
-        let stopped = std::time::Instant::now();
+        let stopped = Instant::now();
         self.workers.push(thread::spawn(move || {
-            let cancelled = || generation != live.load(Ordering::Acquire);
+            let cancelled = || cancelled.load(Ordering::Acquire);
             let mut recording_too_short = false;
             let mut captured = false;
             let result = (|| {
                 let (pcm, committed, recorded) = recorder
                     .stop_eager(|| {
                         captured = true;
-                        if generation != live.load(Ordering::Acquire) {
+                        if cancelled() {
                             return;
                         }
                         let _ = tx.send_blocking(Event::CaptureStopped(generation));
-                        if values.sounds && generation == live.load(Ordering::Acquire) {
+                        if values.sounds && !cancelled() {
                             let _ = feedback::play_cue("stop", &runtime);
                         }
                     })
@@ -544,10 +610,7 @@ impl AppState {
                     })?;
                 recording_too_short = recorded < MIN_RECORDING_BYTES;
                 validate_recording_length(recorded)?;
-                anyhow::ensure!(
-                    generation == live.load(Ordering::Acquire),
-                    "Speech inference cancelled"
-                );
+                anyhow::ensure!(!cancelled(), "Speech inference cancelled");
                 engine.ensure_scoped(recording_epoch, &cancelled)?;
                 let (committed, _) = committed.finish(&pcm, |tail| {
                     engine.transcribe_detailed_scoped(tail, recording_epoch, &cancelled)
@@ -576,12 +639,7 @@ impl AppState {
                     recovery::discard(Some(path));
                 }
             }
-            let event = if recording_too_short {
-                Event::ShortRecording(generation)
-            } else {
-                Event::Transcribed(generation, result)
-            };
-            let _ = tx.send_blocking(event);
+            let _ = tx.send_blocking(Event::Transcribed(generation, result));
         }));
         self.publish("transcribing", "Transcribing", true, 0.0, 0.0);
     }
@@ -592,7 +650,8 @@ impl AppState {
             self.publish(last.0, &last.1, false, last.3, last.4);
             return;
         }
-        self.live.store(self.session.generation, Ordering::Release);
+        self.held = false;
+        self.paused.store(false, Ordering::Release);
         self.stop_pending = None;
         self.media.resume();
         if let Some(recorder) = self.recorder.take() {
@@ -602,21 +661,16 @@ impl AppState {
                 drop(recorder);
                 recovery::discard(spool.as_deref());
             }));
-        } else {
+        } else if !self.session.unfinished() {
             // A pending opener or the stop thread owns the eager decoder; only a new epoch aborts it.
             self.session.unloaded = true;
             self.workers.push(self.engine.stop_in_background());
         }
-        self.session.busy = false;
-        self.publish("idle", "Cancelled", false, 0.0, 0.0);
+        self.report("idle", "Cancelled");
     }
 
     fn save(&mut self, values: Config) -> bool {
-        if self.recovering
-            || self.downloading
-            || self.session.busy
-            || matches!(self.session.phase, "starting" | "recording")
-        {
+        if self.recovering || self.downloading || self.session.occupied() {
             if let Some(home) = &self.home {
                 home.fail("Wait until dictation or setup finishes, then save again.");
             }
@@ -659,7 +713,6 @@ impl AppState {
             .set_learning(self.values.learn_words && self.values.paste);
         if reload || !self.session.ready {
             self.session.generation += 1;
-            self.live.store(self.session.generation, Ordering::Release);
             self.workers.push(self.engine.stop_in_background());
             self.engine = Arc::new(
                 Engine::new(self.values.clone(), self.runtime.clone())
@@ -681,11 +734,7 @@ impl AppState {
     }
 
     fn retry(&mut self, kind: &'static str) {
-        if self.recovering
-            || self.downloading
-            || self.session.busy
-            || matches!(self.session.phase, "starting" | "recording")
-        {
+        if self.recovering || self.downloading || self.session.occupied() {
             return;
         }
         if !recovery::exists(kind) {
@@ -700,20 +749,19 @@ impl AppState {
         }
         self.session.generation += 1;
         let generation = self.session.generation;
-        self.live.store(generation, Ordering::Release);
+        let cancelled = self.session.queue(None, false);
+        self.unpasted = false;
+        self.missed = None;
         self.engine.prepare();
         let epoch = self.engine.recording_epoch();
-        self.session.busy = true;
         self.session.unloaded = false;
-        self.target = None;
         self.publish("transcribing", "Retrying saved recording", true, 0.0, 0.0);
         let values = self.values.clone();
         let engine = self.engine.clone();
         let learned = self.learned.clone();
-        let live = self.live.clone();
         let tx = self.tx.clone();
         self.workers.push(thread::spawn(move || {
-            let cancelled = || generation != live.load(Ordering::Acquire);
+            let cancelled = || cancelled.load(Ordering::Acquire);
             let result = (|| {
                 let pcm = recovery::last(kind)?;
                 validate_recording_length(pcm.len())?;
@@ -721,17 +769,14 @@ impl AppState {
                 let transcript = engine.transcribe_detailed_scoped(&pcm, epoch, &cancelled)?;
                 let (raw, text, note) =
                     finish_recognition(transcript, &values, &learned, &engine, cancelled)?;
-                Ok((raw, text, note, false, std::time::Instant::now()))
+                Ok((raw, text, note, false, Instant::now()))
             })();
             let _ = tx.send_blocking(Event::Transcribed(generation, result));
         }));
     }
 
     fn download(&mut self) {
-        if self.downloading
-            || self.session.busy
-            || matches!(self.session.phase, "starting" | "recording")
-        {
+        if self.downloading || self.session.occupied() {
             if let Some(home) = &self.home {
                 home.fail("Wait until dictation or setup finishes, then try again.");
             }
@@ -771,6 +816,109 @@ impl AppState {
         });
     }
 
+    fn delivered(&mut self, result: Result<String>) {
+        match result {
+            Ok(message) => self.report("done", &message),
+            Err(error) => {
+                self.fail(
+                    "Could not paste · copy it in Hype Flow under General",
+                    &error,
+                );
+            }
+        }
+    }
+
+    fn save_last(&self, raw: &str, text: &str) -> Result<()> {
+        write_private(&self.runtime.join("last-raw-transcript.txt"), raw)?;
+        let path = self.runtime.join("last-transcript.txt");
+        let mut last = String::new();
+        if self.unpasted {
+            last = fs::read_to_string(&path).unwrap_or_default() + " ";
+        }
+        write_private(&path, &(last + text))
+    }
+
+    fn deliver_next(&mut self) {
+        while let Some((job, outcome)) = self.session.next_outcome() {
+            let (raw, text, note, silent, stopped) = match outcome {
+                Ok(transcript) => transcript,
+                Err(error) if error.to_string() == SHORT_RECORDING => {
+                    self.report("done", SHORT_RECORDING);
+                    continue;
+                }
+                Err(error) if error.to_string() == MICROPHONE_FAILED => {
+                    self.fail(MICROPHONE_FAILED, &error);
+                    continue;
+                }
+                Err(error) => {
+                    if !self.session.occupied() {
+                        self.session.unloaded = true;
+                        self.workers.push(self.engine.stop_in_background());
+                    }
+                    self.fail("Could not turn speech into text · try again", &error);
+                    continue;
+                }
+            };
+            self.session.ready = true;
+            if raw.is_empty() {
+                let nothing = if silent {
+                    "Microphone is silent · check it is not muted"
+                } else {
+                    "No speech heard"
+                };
+                self.report("done", note.as_deref().unwrap_or(nothing));
+                continue;
+            }
+            if let Err(error) = self.save_last(&raw, &text) {
+                eprintln!("Could not save the text for copying again: {error:#}");
+            }
+            if text.is_empty() {
+                let nothing = "Nothing to paste · every word was removed";
+                self.report("done", note.as_deref().unwrap_or(nothing));
+                continue;
+            }
+            self.session.delivering = Some(job.cancelled.clone());
+            let values = self.values.clone();
+            let tx = self.tx.clone();
+            let learned = self.learned.clone();
+            let paused = self.paused.clone();
+            let pressed = stopped.max(self.pressed);
+            self.workers.push(thread::spawn(move || {
+                let mut copied = None;
+                let result = output::deliver_guarded_until(
+                    &text,
+                    job.target.as_ref(),
+                    values.paste,
+                    values.trailing_space,
+                    values.press_enter && note.as_deref() != Some(CUT_SHORT),
+                    values.modifier_release_guard,
+                    pressed,
+                    &mut copied,
+                    || paused.load(Ordering::Acquire),
+                    || job.cancelled.load(Ordering::Acquire),
+                )
+                .map(|message| {
+                    if let Some(note) = note {
+                        format!("{message} · {note}")
+                    } else {
+                        message
+                    }
+                });
+                let _ = tx.send_blocking(Event::Delivered(result));
+                match learned.observe(&raw, &text, copied.as_deref()) {
+                    Ok(words) if words.is_empty() => {}
+                    Ok(words) => {
+                        let _ = tx.send_blocking(Event::Learned(job.generation, words));
+                    }
+                    Err(error) => eprintln!("Could not learn words: {error:#}"),
+                }
+            }));
+            if !self.session.capturing() {
+                self.publish("delivering", "Copying transcript", true, 0.0, 0.0);
+            }
+        }
+    }
+
     fn handle(&mut self, event: Event) {
         match event {
             Event::Warmed(generation, result) if self.session.current(generation) => {
@@ -794,6 +942,7 @@ impl AppState {
                     }));
                     return;
                 }
+                self.paused.store(self.held, Ordering::Release);
                 match result {
                     Ok((recorder, target, spool)) => {
                         self.recording_spool = spool;
@@ -804,6 +953,7 @@ impl AppState {
                         }
                     }
                     Err(error) => {
+                        self.session.phase = "idle";
                         self.media.resume();
                         let summary = if error.to_string() == recovery::SPOOL_FAILED {
                             recovery::SPOOL_FAILED
@@ -832,109 +982,26 @@ impl AppState {
             Event::CaptureStopped(generation) if self.session.current(generation) => {
                 self.media.resume();
             }
-            Event::ShortRecording(generation) if self.session.current(generation) => {
-                self.media.resume();
-                self.session.busy = false;
-                self.publish("done", SHORT_RECORDING, true, 0.0, 0.0);
-            }
-            Event::Transcribed(generation, result) if self.session.current(generation) => {
-                self.media.resume();
-                self.session.busy = false;
-                match result {
-                    Err(error) if error.to_string() == MICROPHONE_FAILED => {
-                        self.fail(MICROPHONE_FAILED, &error);
-                    }
-                    Err(error) => {
-                        self.session.fail();
-                        self.workers.push(self.engine.stop_in_background());
-                        self.fail("Could not turn speech into text · try again", &error);
-                    }
-                    Ok((raw, text, note, silent, stopped)) => {
-                        self.session.ready = true;
-                        if raw.is_empty() {
-                            self.publish(
-                                "done",
-                                note.as_deref().unwrap_or(if silent {
-                                    "Microphone is silent · check it is not muted"
-                                } else {
-                                    "No speech heard"
-                                }),
-                                true,
-                                0.0,
-                                0.0,
-                            );
-                            return;
-                        }
-                        if let Err(error) =
-                            write_private(&self.runtime.join("last-raw-transcript.txt"), &raw)
-                                .and_then(|()| {
-                                    write_private(&self.runtime.join("last-transcript.txt"), &text)
-                                })
-                        {
-                            eprintln!("Could not save the text for copying again: {error:#}");
-                        }
-                        if text.is_empty() {
-                            self.publish(
-                                "done",
-                                note.as_deref()
-                                    .unwrap_or("Nothing to paste · every word was removed"),
-                                true,
-                                0.0,
-                                0.0,
-                            );
-                            return;
-                        }
-                        self.session.busy = true;
-                        let values = self.values.clone();
-                        let target = self.target.clone();
-                        let tx = self.tx.clone();
-                        let live = self.live.clone();
-                        let learned = self.learned.clone();
-                        self.workers.push(thread::spawn(move || {
-                            let mut copied = None;
-                            let result = output::deliver_guarded_until(
-                                &text,
-                                target.as_ref(),
-                                values.paste,
-                                values.trailing_space,
-                                values.press_enter && note.as_deref() != Some(CUT_SHORT),
-                                values.modifier_release_guard,
-                                stopped,
-                                &mut copied,
-                                || generation != live.load(Ordering::Acquire),
-                            )
-                            .map(|message| {
-                                if let Some(note) = note {
-                                    format!("{message} · {note}")
-                                } else {
-                                    message
-                                }
-                            });
-                            let _ = tx.send_blocking(Event::Delivered(generation, result));
-                            match learned.observe(&raw, &text, copied.as_deref()) {
-                                Ok(words) if words.is_empty() => {}
-                                Ok(words) => {
-                                    let _ = tx.send_blocking(Event::Learned(generation, words));
-                                }
-                                Err(error) => eprintln!("Could not learn words: {error:#}"),
-                            }
-                        }));
-                        self.publish("delivering", "Copying transcript", true, 0.0, 0.0);
-                    }
+            Event::Transcribed(generation, result) => {
+                if !self.session.capturing() {
+                    self.media.resume();
                 }
+                self.session.finish(generation, result);
+                self.deliver_next();
             }
-            Event::Delivered(generation, result) if self.session.current(generation) => {
-                self.session.busy = false;
-                match result {
-                    Ok(message) => self.publish("done", &message, true, 0.0, 0.0),
-                    Err(error) => {
-                        self.fail(
-                            "Could not paste · copy it in Hype Flow under General",
-                            &error,
-                        );
-                    }
+            Event::Delivered(result) => {
+                self.session.delivering = None;
+                let pasted = matches!(&result, Ok(message) if message.starts_with("Pasted"));
+                if !pasted && self.session.occupied() {
+                    self.unpasted = true;
+                    let error = result.map_or_else(|error| error, anyhow::Error::msg);
+                    self.fail(EARLIER_UNPASTED, &error);
+                } else {
+                    self.delivered(result);
                 }
+                self.deliver_next();
             }
+            Event::PastedLast(result) if !self.session.occupied() => self.delivered(result),
             Event::Learned(generation, words)
                 if self.session.current(generation) && self.session.phase == "done" =>
             {
@@ -1013,7 +1080,7 @@ impl AppState {
                 }
             }
             Event::GrammarReady if self.values.fix_grammar => {
-                if self.session.busy || matches!(self.session.phase, "starting" | "recording") {
+                if self.session.occupied() {
                     let tx = self.tx.clone();
                     glib::timeout_add_seconds_local_once(1, move || {
                         let _ = tx.try_send(Event::GrammarReady);
@@ -1041,9 +1108,7 @@ impl AppState {
     }
 
     fn close(&mut self) {
-        self.session.closing = true;
-        self.session.generation += 1;
-        self.live.store(self.session.generation, Ordering::Release);
+        self.session.close();
         self.tx.close();
         self.media.resume();
         self.engine.stop();
@@ -1133,7 +1198,6 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
                 values: values.clone(),
                 runtime: runtime.clone(),
                 session: Session::default(),
-                live: Arc::new(AtomicU64::new(0)),
                 engine: Arc::new(
                     Engine::new(values.clone(), runtime.clone()).with_learned(learned.clone()),
                 ),
@@ -1142,6 +1206,11 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
                 recording_spool: None,
                 workers: Vec::new(),
                 stop_pending: None,
+                pressed: Instant::now(),
+                held: false,
+                paused: Arc::default(),
+                unpasted: false,
+                missed: None,
                 target: None,
                 media: MediaPause::default(),
                 home: None,
@@ -1165,6 +1234,7 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
             "show",
             "copy-last",
             "copy-raw",
+            "paste-last",
             "retry-last",
             "retry-history",
             "clear-recordings",
