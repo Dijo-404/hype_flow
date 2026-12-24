@@ -59,6 +59,18 @@ static CUT_OFF: LazyLock<FancyRegex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+static WHATSAPP: LazyLock<FancyRegex> = LazyLock::new(|| {
+    FancyRegex::new(concat!(
+        r"(?i)(?<![\w'’/@\\.-])(?:((?:my|your|our) )what['’]s up",
+        r"|((?:a|the|his|her|its|this|that) )what['’]s up",
+        r"(?= (?:group|message|call|chat|status|number|account|link)s?\b)",
+        r"|((?:send|sent|share|shared|call|message|text|ping) (?:it|this|that|me|you|him|her|us|them)",
+        r" (?:on|via|through) )what['’]s up(?=[.,;!?]|$| (?:today|tonight|tomorrow|now)\b)",
+        r"|what['’]s[ -]?app(?! (?:stores?|engine|development|design|reviews?|testing)\b)",
+        r"|what['’]s (?:up|at)(?= me\b))(?![\w'’/@\\-]|\.\w|[^“”\n]*”)"
+    ))
+    .unwrap()
+});
 const CLAUSE_OPENERS: &str = "what whatever who whoever which whichever that if as when whenever where wherever how however than all everything anything there here though although since once until unless while whether before after of in on at for with from by to about like into way";
 const QUESTION_WORDS: &str = "what how which whose where who";
 static HORIZONTAL_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").unwrap());
@@ -721,6 +733,11 @@ pub fn process_with_confidence(
         if let Some(replacements) = &learned_rules {
             text = replacements.apply(&text)?;
         }
+        if values.auto_correct {
+            text = WHATSAPP
+                .try_replacen(&text, 0, "${1}${2}${3}WhatsApp")?
+                .into_owned();
+        }
         if let Some(keys) = &fuzzy
             && !keys.is_empty()
             && !text.trim_matches(whitespace).is_empty()
@@ -844,6 +861,62 @@ mod product_tests {
             "One of the things. No one knows."
         );
     }
+
+    #[test]
+    fn whatsapp_is_told_from_a_greeting() {
+        let values = Config::default();
+        for (heard, wanted) in [
+            ("Send it on what's up.", "Send it on WhatsApp."),
+            ("Check your what's up", "Check your WhatsApp"),
+            ("Make a what’s up group.", "Make a WhatsApp group."),
+            ("What's app is down.", "WhatsApp is down."),
+            (
+                "What's at me when you get home.",
+                "WhatsApp me when you get home.",
+            ),
+            (
+                "Call me on what's up tonight.",
+                "Call me on WhatsApp tonight.",
+            ),
+            ("Hey, what's up?", "Hey, what's up?"),
+            ("Tell me what's up.", "Tell me what's up."),
+            (
+                "An update on what's up with the build.",
+                "An update on what's up with the build.",
+            ),
+            ("See what's at the door.", "See what's at the door."),
+            ("What's appropriate here?", "What's appropriate here?"),
+        ] {
+            assert_eq!(process(heard, &values).unwrap(), wanted);
+        }
+        for kept in [
+            "Tell her what's up.",
+            "Show her what's up with the car.",
+            "Fill me in on what's up.",
+            "Keep me posted on what's up.",
+            "It depends on what's up tonight.",
+            "Walk me through what's up and what's next.",
+            "We should talk through what's up.",
+            "Share your thoughts on what's up.",
+            "Send me a note on what's up.",
+            "Text me on what's up with the build.",
+            "He gave me a what's up nod.",
+            "What's app development like these days?",
+            "He typed “what's app” by mistake.",
+            "Open web.whatsapp.com now.",
+        ] {
+            assert_eq!(process(kept, &values).unwrap(), kept);
+        }
+        let values = Config {
+            corrections: "what's app => WhatsApp Business".into(),
+            ..Config::default()
+        };
+        assert_eq!(
+            process("Open what's app now.", &values).unwrap(),
+            "Open WhatsApp Business now."
+        );
+    }
+
     #[test]
     fn compiled_patterns_follow_settings_changes() {
         let mut values = Config {
