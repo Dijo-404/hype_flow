@@ -257,11 +257,33 @@ A piece that fails because the recognizer stopped is decoded once more. Sound re
 before the microphone failed is kept, and the final message says that the recording ended
 early.
 
-Two causes of missing words remain. A last phrase 24 dB or more below the rest of the
-sentence is often lost: 51 of 190 words at 24 dB and 107 of 220 at 28 dB in made-up clips.
-With vocabulary boosting on, the beam search now and then returns nothing for a clear
-sentence. Turning boosting off for everyone does not lower errors on the main or very soft
-clips.
+The beam search sometimes returns nothing for a clear sentence, mostly after a very soft or
+noisy start: it rates silence for the whole piece above the words. When both decodes are
+empty and the voice is longer than about 5.5 seconds, it is now decoded once more in pieces
+of at most 6 seconds. The text is kept only if at least two pieces have words and the
+average word score, without the vocabulary bonus, is at least -0.15. The CTC model gives no
+such scores and skips this step.
+
+On the seven sets of the live comparison (1,039 clips), on 450 soft short replies and on
+520 noise recordings this step added no text. A few clips differed in punctuation or a word,
+which also happens between two runs of the same build. The 20 clips of silence or noise stayed
+empty. The gain is rare: 6 pieces came back in 824 made-up clips, 4 of them with a few wrong
+or extra words. On the 328 hard clips among them, Whisper errors fell from 557 to 520. On 60
+clips with a second person talking in the room they stayed at 541. On 140 new clips with a
+soft first sentence they fell from 721 to 634. When nobody dictates, clear speech of other
+people can still come back this way. The step takes about 0.6 seconds, up to about 1.4 on a
+busy machine, and only runs when both decodes were empty, so ordinary dictation does not
+wait for it. Peak worker memory was the same as before, at most 865 MiB on these sets.
+
+A soft phrase at the start or end of a recording is still often lost while the rest is
+written. A last phrase 24 dB or more below the rest of the sentence lost 51 of 190 words at
+24 dB and 107 of 220 at 28 dB in made-up clips. On the 140 clips with a soft first sentence,
+16 to 28 dB below the second, 393 of 5,402 words are missing.
+Decoding a soft last phrase alone, with its own gain, was tried and left out. On 336 made-up
+clips with a soft phrase it cut errors from 1,258 to 1,048, but it also wrote down a second
+person talking softly in the room: on the 60 clips above, errors rose from 541 to 591,
+measured while the score still included the vocabulary bonus. It added "mm" to 2 of 152
+public clips.
 
 The earlier CTC default is recorded below.
 

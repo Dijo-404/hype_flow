@@ -562,6 +562,41 @@ fn audible_empty_recognition_retries_the_voice_once_and_needs_sure_words() {
 }
 
 #[test]
+fn a_long_voice_that_stays_empty_is_decoded_in_short_pieces() {
+    let ctc = ["--ctc", "--feature-dim", "80"];
+    for (mode, extra, text) in [
+        ("empty-long", &[][..], "part part"),
+        ("empty-long-unsure", &[], ""),
+        ("empty-long", &ctc, ""),
+    ] {
+        let stage = staged_worker();
+        let mut command = worker(&stage);
+        command.env("FAKE_SHERPA_MODE", mode).args([
+            "model",
+            "2",
+            "--vad",
+            "vad",
+            "--max-piece-seconds",
+            "5",
+            "--soft-speech-retry",
+        ]);
+        command.args(extra);
+        let output = run(command, &pcm(&[1000; 128_000]));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{error}");
+        let mut stdout = output.stdout.as_slice();
+        assert_eq!(frame(&mut stdout), READY);
+        let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
+        assert_eq!(result["text"], text);
+        assert_eq!(error.matches("drop stream").count(), 5);
+        if !text.is_empty() {
+            assert_eq!(result["chunks"][1]["audio_offset_seconds"], 2.7);
+            assert_eq!(result["chunks"][1]["result"]["timestamps"][0], 0.5);
+        }
+    }
+}
+
+#[test]
 fn a_piece_reports_the_stop_missing_before_it() {
     let stage = staged_worker();
     let mut command = worker(&stage);

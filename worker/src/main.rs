@@ -33,6 +33,8 @@ const PAD_AFTER: i64 = 3_200;
 const VOICE_MARGIN: usize = 1_600;
 const VOICE_PAD: usize = 4_000;
 const SURE: f64 = -0.5;
+const SHORT_PIECE: usize = SAMPLE_RATE as usize * 6;
+const CLEAR: f64 = -0.15;
 const USAGE: u8 = 64;
 const TEXT_REQUEST: usize = 1 << 31;
 const MAX_TEXT: usize = 16 * 1024;
@@ -512,18 +514,21 @@ impl<'api> Decoder<'api> {
         } else {
             (audio, Vec::new(), None)
         };
-        let mut response = self.decode_audio(audio, &time_map)?;
-        if let Some((voice, map)) = retry {
-            let value: serde_json::Value = serde_json::from_slice(&response)?;
-            if value["text"]
-                .as_str()
-                .is_some_and(|text| text.trim().is_empty())
-            {
-                let mut retried = serde_json::from_slice(&self.decode(voice)?)?;
-                if sure(&retried) {
-                    remap_timestamps(&mut retried, 0, &[map]);
-                    response = serde_json::to_vec(&retried)?;
+        let mut response = self.decode_audio(audio, &time_map, self.maximum)?;
+        if let Some((voice, map)) = retry
+            && empty(&serde_json::from_slice(&response)?)
+        {
+            let map = [map];
+            let mut retried = serde_json::from_slice(&self.decode(voice.clone())?)?;
+            if !self.preserve_pauses && voice.len() > SHORT_PIECE && empty(&retried) {
+                // After a soft start the beam search can rate silence above a whole sentence.
+                let pieces = self.decode_audio(voice, &map, SHORT_PIECE)?;
+                if clear(&serde_json::from_slice(&pieces)?) {
+                    response = pieces;
                 }
+            } else if sure(&retried) {
+                remap_timestamps(&mut retried, 0, &map);
+                response = serde_json::to_vec(&retried)?;
             }
         }
         if let Some(punctuation) = &self.punctuation {
@@ -583,8 +588,13 @@ impl<'api> Decoder<'api> {
             .filter(|mark| matches!(mark, '.' | '?'))
     }
 
-    fn decode_audio(&self, audio: Vec<f32>, time_map: &[SpeechRange]) -> Result<Vec<u8>> {
-        let pieces = split_samples(&audio, self.maximum);
+    fn decode_audio(
+        &self,
+        audio: Vec<f32>,
+        time_map: &[SpeechRange],
+        maximum: usize,
+    ) -> Result<Vec<u8>> {
+        let pieces = split_samples(&audio, maximum);
         if pieces.len() == 1 {
             let decoded = self.decode(audio)?;
             if time_map.is_empty() {
@@ -752,6 +762,25 @@ fn guessed(result: &serde_json::Value, boosted: &str) -> bool {
     let text = result["text"].as_str().unwrap_or_default().trim();
     let text = text.trim_end_matches(['.', ',', '?', '!']);
     boosted.lines().any(|term| term.eq_ignore_ascii_case(text)) && !sure(result)
+}
+
+fn empty(result: &serde_json::Value) -> bool {
+    result["text"]
+        .as_str()
+        .is_some_and(|text| text.trim().is_empty())
+}
+
+fn clear(pieces: &serde_json::Value) -> bool {
+    let chunks = pieces["chunks"].as_array().into_iter().flatten();
+    let scores: Vec<_> = chunks
+        .filter_map(|chunk| chunk["result"]["ys_log_probs"].as_array())
+        .filter(|scores| !scores.is_empty())
+        .collect();
+    let all = scores.iter().copied().flatten();
+    let all: Vec<f64> = all
+        .filter_map(|score| Some(score.as_f64()?.min(0.0)))
+        .collect();
+    scores.len() > 1 && all.iter().sum::<f64>() >= CLEAR * all.len() as f64
 }
 
 fn sure(result: &serde_json::Value) -> bool {
@@ -1085,6 +1114,22 @@ mod tests {
         assert!(sure(&serde_json::json!({"ys_log_probs": [-0.9, 0.0]})));
         assert!(!sure(&serde_json::json!({"ys_log_probs": [-0.9, -0.2]})));
         assert!(sure(&serde_json::json!({"text": "no scores"})));
+    }
+
+    #[test]
+    fn short_pieces_count_only_when_two_of_them_have_clear_words() {
+        let clear = |pieces: &[&[f64]]| {
+            let chunks: Vec<_> = pieces
+                .iter()
+                .map(|scores| serde_json::json!({"result": {"ys_log_probs": scores}}))
+                .collect();
+            clear(&serde_json::json!({"chunks": chunks}))
+        };
+        assert!(clear(&[&[], &[-0.2, -0.1], &[-0.1]]));
+        assert!(!clear(&[&[], &[-0.1, -0.1]]));
+        assert!(!clear(&[&[-0.2, -0.2], &[-0.1]]));
+        assert!(!clear(&[&[], &[]]));
+        assert!(!clear(&[&[1.5, -0.5], &[-0.5]]));
     }
 
     #[test]

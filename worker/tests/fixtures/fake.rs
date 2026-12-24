@@ -11,6 +11,10 @@ fn mode(name: &str) -> bool {
     std::env::var("FAKE_SHERPA_MODE").as_deref() == Ok(name)
 }
 
+fn long() -> bool {
+    mode("multi-piece") || mode("empty-long") || mode("empty-long-unsure")
+}
+
 fn handle<T>() -> *const T {
     Box::into_raw(Box::new(0_u8)).cast()
 }
@@ -26,7 +30,7 @@ unsafe extern "C" fn SherpaOnnxCreateOfflineRecognizer(
 ) -> *const SherpaOnnxOfflineRecognizer {
     let config = &*config;
     let model = &config.model_config;
-    let ctc = mode("ctc-pause");
+    let ctc = !model.nemo_ctc.model.is_null();
     assert_eq!(config.feat_config.sample_rate, 16000);
     assert_eq!(
         config.feat_config.feature_dim,
@@ -141,11 +145,20 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
             let score = if mode("empty-first") { -0.1 } else { -0.9 };
             format!("{{\"text\":\"recovered\",\"timestamps\":[0.5],\"ys_log_probs\":[{score}]}}")
         }
+    } else if mode("empty-long") || mode("empty-long-unsure") {
+        let whole = samples.len() > 96_320;
+        if whole || RESULTS.load(Relaxed) == 0 {
+            RESULTS.store(whole.into(), Relaxed);
+            "{\"text\":\"\"}".to_owned()
+        } else {
+            let score = if mode("empty-long") { -0.1 } else { -0.2 };
+            format!("{{\"text\":\"part\",\"timestamps\":[0.5],\"ys_log_probs\":[{score},{score},{score}]}}")
+        }
     } else if mode("joins") {
         format!("{{\"text\":\"{}\"}}", JOINS[RESULTS.fetch_add(1, Relaxed)])
     } else if mode("guess") {
         "{\"text\":\"Claude.\",\"ys_log_probs\":[-0.6]}".to_owned()
-    } else if mode("multi-piece") {
+    } else if long() {
         format!("{{\"text\":\"{}\",\"timestamps\":[0.5]}}", samples.len())
     } else if mode("oversize-result") {
         "x".repeat(1_048_577)
@@ -191,7 +204,7 @@ unsafe extern "C" fn SherpaOnnxCreateVoiceActivityDetector(
     assert_eq!(silero.min_silence_duration, 0.45);
     assert_eq!(silero.min_speech_duration, 0.06);
     assert_eq!(silero.window_size, 512);
-    let piece = if mode("multi-piece") { 5.0 } else { 20.0 };
+    let piece = if long() { 5.0 } else { 20.0 };
     assert_eq!(silero.max_speech_duration, piece);
     assert_eq!(buffer_seconds, piece + 5.0);
     Box::into_raw(Box::new(silero.threshold)).cast()
@@ -218,7 +231,7 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorAcceptWaveform(
     } else if mode("fallback") {
         assert_eq!(n, 3);
         assert_eq!(*samples, -1.0);
-    } else if mode("multi-piece") {
+    } else if long() {
         assert_eq!(n, 512);
     } else {
         assert_eq!(n, if offset == 39 { 32 } else { 512 });
@@ -247,7 +260,7 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorFront(
         if first { (8_000, 500) } else { (19_800, 100) }
     } else if mode("short-gap") {
         if first { (8_000, 500) } else { (19_380, 100) }
-    } else if mode("multi-piece") {
+    } else if long() {
         if first { (16_000, 47_200) } else { (80_000, 40_000) }
     } else if first {
         (10_000, 500)
@@ -284,7 +297,7 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorFlush(
         assert_eq!(WINDOWS.load(Relaxed), 4);
     } else if mode("fallback") {
         assert_eq!(WINDOWS.load(Relaxed), 1);
-    } else if mode("multi-piece") {
+    } else if long() {
         assert_eq!(WINDOWS.load(Relaxed), 250);
         SEGMENTS.store(2, Relaxed);
     } else {

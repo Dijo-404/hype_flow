@@ -91,7 +91,7 @@ def main():
             (model / name).write_bytes(b"0")
         for name in ("silero_vad.onnx", "gtcrn_simple.onnx"):
             (model.parent / name).write_bytes(b"0")
-        (backend / "recognizer.version").write_text("14\n")
+        (backend / "recognizer.version").write_text("15\n")
         worker_log = Path(os.environ["XDG_RUNTIME_DIR"]) / "hype-flow/backend.log"
         worker_marker = f"fake worker started in {root}"
 
