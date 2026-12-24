@@ -33,7 +33,7 @@ Hype Flow is a native Linux dictation app for niri. Press a shortcut, speak, and
 ### Features
 
 - **Dictate without leaving your app.** The recording capsule keeps focus on your text field. Click it to finish or right-click to cancel.
-- **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the default model takes about 671 MB on disk and about 680 MB of memory while loaded, or up to 780 MB while it transcribes. On other CPUs it needs about 1.2 GB of memory. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
+- **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the default model takes about 671 MB on disk, and the grammar model 109 MB more. The whole app peaks at about 1 GB of memory while it transcribes. On other CPUs it needs about 1.2 GB of memory. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk and 470 MB of memory.
 - **Keep your preferred spellings.** Add vocabulary and exact text corrections, filter filler words, and copy the original recognition result whenever you need it.
 - **Work with longer dictation.** Capture up to five minutes. Hype Flow prefers pauses when splitting audio and decodes completed pieces while you speak. When a full stop is missing between two pieces, it adds one if a small punctuation model agrees.
 - **Choose what stays on disk.** Audio stays in memory by default. Enable history or recovery to keep recent recordings for retry.
@@ -80,6 +80,8 @@ make install
 ```
 
 Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Setup reuses a compatible model, optimizes an older copy without downloading it again, and preserves saved shortcuts. Use **Advanced → Repair the speech model** to refresh the managed worker, or pick a different model under **Speech model**.
+
+After an update from a version without grammar fixes, Hype Flow turns them on and downloads 440 MB once in the background. To avoid this, add `fix_grammar = false` to `config.toml` before you start it.
 
 ### Uninstalling
 
@@ -204,10 +206,10 @@ See the [annotated config](docs/config.toml) for all options and defaults and th
 
 - Setup downloads and checksum-verifies the selected speech assets. Recognition runs locally. The worker uses a bubblewrap network namespace when available. Check `$XDG_RUNTIME_DIR/hype-flow/backend.log` for its sandbox status.
 - The latest transcripts are stored in mode-0600 runtime files until app exit or replacement. The notch receives recording state and microphone levels over session D-Bus. Transcript text stays with Hype Flow.
-- Hype Flow marks clipboard writes as sensitive. Clipboard managers may retain copied text. After automatic paste, Hype Flow restores the previous clipboard and, for supported editors, the primary selection unless they changed. Copy-only delivery leaves the transcript on the clipboard.
+- Hype Flow marks dictated text on the clipboard as sensitive. Clipboard managers may retain copied text. After automatic paste, Hype Flow waits 3 seconds and restores the previous clipboard and, for supported editors, the primary selection unless they changed. A copied password is cleared instead of being put back. Files copied in a file manager come back as files, without their path as text. Copy-only delivery leaves the transcript on the clipboard.
 - When you paste a dictation, Hype Flow compares the text you had copied with your last five dictations, which it keeps in memory for this. It saves the misheard word, your correction, the word beside it when both are everyday words, a count, and the last day it was used, on this computer, even after one correction. Removed words stay on a blocked list until **Forget all**. It skips text marked as a password. Turn this off under **Vocabulary → Learned words**.
 - Retrying a failed or saved recording under **General → Recent dictations** copies the result for review. Switch off both options under **Advanced → Saved recordings** to stop saving audio. Use **General → Saved recordings → Delete…** to remove existing recordings.
-- An optional executable at `~/.config/hype-flow/transcript-hook` receives cleaned text on standard input. Its output replaces the paste text. The file must belong to you and be writable only by you. A failure or 30-second timeout falls back to the cleaned text.
+- An optional executable at `~/.config/hype-flow/transcript-hook` receives cleaned text on standard input. Its output replaces the paste text. If it starts a background job, send the output of that job to `/dev/null`, or the paste waits for it. The file must belong to you and be writable only by you. A failure or 30-second timeout falls back to the cleaned text.
 
 ## How it works
 
@@ -219,7 +221,7 @@ flowchart LR
     D --> E["Wayland clipboard and paste"]
 ```
 
-The app sends PCM audio to the Rust worker through anonymous pipes. It decodes completed pieces during capture and processes the final piece when you stop. A short pause also starts decoding the words so far and checking their grammar, so the text is often ready when you stop. If you go on speaking, that early result is dropped. Your `transcript-hook` runs only on the final text. The default CTC profile preserves internal pauses and uses a fixed 32 ms lead-in when silence cutting is enabled. After cleanup, Hype Flow returns focus to the original window and verifies it before pasting. If that window closed, Hype Flow copies the transcript.
+The app sends PCM audio to the Rust worker through anonymous pipes. It decodes completed pieces during capture and processes the final piece when you stop. A short pause also starts decoding the words so far and checking their grammar, so the text is often ready when you stop. If you go on speaking, that early result is dropped. Your `transcript-hook` runs only on the final text. The 110M CTC profile preserves internal pauses and uses a fixed 32 ms lead-in when silence cutting is enabled. After cleanup, Hype Flow returns focus to the original window and verifies it before pasting. If that window closed, Hype Flow copies the transcript.
 
 ## Tech stack
 

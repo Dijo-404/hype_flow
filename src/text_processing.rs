@@ -6,8 +6,9 @@ static COMMANDS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 const LITERAL_BEFORE: &[&str] = &["a", "an", "the", "every", "trailing"];
-const LITERAL_ADJECTIVES: &[&str] = &["missing", "extra"];
+const LITERAL_ADJECTIVES: &[&str] = &["missing", "extra", "big", "complete", "oxford"];
 const LITERAL_AFTER: &[&str] = &["separated", "delimited", "symbol"];
+const LITERAL_PAIRS: &[(&str, &str)] = &[("colon", "cancer"), ("question mark", "operator")];
 
 pub fn whole_command(text: &str) -> Option<&'static str> {
     match text
@@ -38,16 +39,19 @@ pub fn spoken_punctuation(text: &str) -> String {
                 |word: &str| LITERAL_BEFORE.contains(&word.to_ascii_lowercase().as_str());
             let next = text[whole.end()..]
                 .split(|character: char| !character.is_alphanumeric())
-                .find(|word| !word.is_empty());
+                .find(|word| !word.is_empty())
+                .map(str::to_ascii_lowercase);
+            let command = captures["command"].to_ascii_lowercase();
             if previous != "A" && determiner(previous)
                 || LITERAL_ADJECTIVES.contains(&previous.to_ascii_lowercase().as_str())
                     && before.next().is_some_and(determiner)
-                || next
-                    .is_some_and(|word| LITERAL_AFTER.contains(&word.to_ascii_lowercase().as_str()))
+                || next.is_some_and(|word| {
+                    LITERAL_AFTER.contains(&word.as_str())
+                        || LITERAL_PAIRS.contains(&(command.as_str(), word.as_str()))
+                })
             {
                 return whole.as_str().to_owned();
             }
-            let command = captures["command"].to_ascii_lowercase();
             match command.as_str() {
                 "question mark" => "?",
                 "exclamation mark" | "exclamation point" => "!",
@@ -102,6 +106,21 @@ mod tests {
         assert_eq!(
             spoken_punctuation("hello comma, world full stop. next question mark?"),
             "hello , world . next ?"
+        );
+        for text in [
+            "He has colon cancer.",
+            "The Oxford comma is useful.",
+            "That's a big question mark.",
+            "It came to a complete full stop.",
+            "Rust's question mark operator is great.",
+        ] {
+            assert_eq!(spoken_punctuation(text), text);
+        }
+        assert_eq!(
+            spoken_punctuation(
+                "One way or another comma, Oxford comma cancer comma each full stop"
+            ),
+            "One way or another , Oxford , cancer , each ."
         );
         assert_eq!(
             capitalize_sentences("hello. world! iPhone stays. API stays.", &[]),

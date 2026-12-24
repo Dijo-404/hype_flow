@@ -2,7 +2,7 @@ use crate::{
     process::{run_command, run_command_until, run_command_without_stderr},
     vocabulary::whitespace,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 use std::{
     env,
@@ -47,13 +47,14 @@ const TERMINALS: &[&str] = &[
     "xst",
     "stterm",
 ];
-const RESTORE_DELAY: Duration = Duration::from_millis(800);
+const RESTORE_DELAY: Duration = Duration::from_secs(3);
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(3);
 const COPIED_TEXT_LIMIT: usize = 20_000;
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 struct Selection {
     generation: u64,
     pending: Option<Pending>,
+    own: Vec<u8>,
 }
 
 struct Pending {
@@ -65,10 +66,12 @@ struct Pending {
 static SELECTION: Mutex<Selection> = Mutex::new(Selection {
     generation: 0,
     pending: None,
+    own: Vec::new(),
 });
 static PRIMARY: Mutex<Selection> = Mutex::new(Selection {
     generation: 0,
     pending: None,
+    own: Vec::new(),
 });
 static RESTORERS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
@@ -158,9 +161,6 @@ fn refocus(id: u64) -> bool {
 fn write_clipboard(args: &[&str], data: Option<&[u8]>) -> Result<()> {
     let mut command = Command::new("wl-copy");
     command.env("CLIPBOARD_STATE", "sensitive");
-    if data.is_some() {
-        command.arg("--sensitive");
-    }
     // wl-copy keeps stderr open in the daemon that owns the clipboard.
     let output = run_command_without_stderr(command.args(args), data, CLIPBOARD_TIMEOUT)?;
     ensure!(
@@ -172,7 +172,7 @@ fn write_clipboard(args: &[&str], data: Option<&[u8]>) -> Result<()> {
 }
 
 fn copy_selection(text: &str, primary: bool) -> Result<()> {
-    let args = ["--primary", "--type", TEXT_MIME];
+    let args = ["--primary", "--sensitive", "--type", TEXT_MIME];
     write_clipboard(&args[if primary { 0 } else { 1 }..], Some(text.as_bytes()))
 }
 
@@ -186,10 +186,11 @@ pub fn copy_text(text: &str, primary: bool) -> Result<()> {
 
 enum Clipboard {
     Empty,
+    Secret,
     Content {
         kind: String,
         data: Vec<u8>,
-        secret: bool,
+        own: bool,
     },
 }
 
@@ -199,7 +200,7 @@ impl Clipboard {
             Self::Content {
                 kind,
                 data,
-                secret: false,
+                own: false,
             } if kind.starts_with("text/plain") && data.len() <= COPIED_TEXT_LIMIT => {
                 String::from_utf8(data.clone()).ok()
             }
@@ -222,7 +223,7 @@ fn read_selection(kind: &str, primary: bool) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
-fn previous_selection(primary: bool) -> Option<Clipboard> {
+fn previous_selection(primary: bool, own: &[u8]) -> Option<Clipboard> {
     let mut command = Command::new("wl-paste");
     if primary {
         command.arg("--primary");
@@ -238,20 +239,27 @@ fn previous_selection(primary: bool) -> Option<Clipboard> {
             .then_some(Clipboard::Empty);
     }
     let names = std::str::from_utf8(&listing.stdout).ok()?;
+    let mut names = names.split_whitespace();
+    let secret = names
+        .clone()
+        .any(|name| name == "x-kde-passwordManagerHint");
     let Some(kind) = names
-        .split_whitespace()
-        .find(|name| name.starts_with("text/plain"))
-        .or_else(|| names.split_whitespace().next())
+        .clone()
+        .find(|name| *name == "x-special/gnome-copied-files")
+        .or_else(|| names.clone().find(|name| name.starts_with("text/plain")))
+        .or_else(|| names.clone().find(|name| name.starts_with("image/")))
+        .or_else(|| names.next())
     else {
         return Some(Clipboard::Empty);
     };
     let data = read_selection(kind, primary)?;
+    if secret && data != own {
+        return Some(Clipboard::Secret);
+    }
     Some(Clipboard::Content {
         kind: kind.to_owned(),
         data,
-        secret: names
-            .split_whitespace()
-            .any(|name| name == "x-kde-passwordManagerHint"),
+        own: secret,
     })
 }
 
@@ -271,11 +279,12 @@ fn replace_selection(
             .as_ref()
             .is_some_and(|pending| still_selected(&pending.transcript, primary));
     let previous = if preserve && !inherited {
-        previous_selection(primary)
+        previous_selection(primary, &selection.own)
     } else {
         None
     };
     copy_selection(text, primary)?;
+    selection.own = text.into();
     let previous = if inherited {
         selection.pending.take().map(|pending| pending.original)
     } else {
@@ -316,13 +325,23 @@ fn restore_after_paste(
             return;
         }
         let _ = match pending.original {
-            Clipboard::Empty => {
+            Clipboard::Empty | Clipboard::Secret => {
                 let args = ["--primary", "--clear"];
                 write_clipboard(&args[if primary { 0 } else { 1 }..], None)
             }
-            Clipboard::Content { kind, data, .. } => {
-                let args = ["--primary", "--type", &kind];
-                write_clipboard(&args[if primary { 0 } else { 1 }..], Some(&data))
+            Clipboard::Content { kind, data, own } => {
+                let mut args = vec!["--type", &kind];
+                if own {
+                    args.insert(0, "--sensitive");
+                }
+                if primary {
+                    args.insert(0, "--primary");
+                }
+                let written = write_clipboard(&args, Some(&data));
+                if own {
+                    selection.own = data;
+                }
+                written
             }
         };
     });
@@ -496,8 +515,12 @@ pub fn deliver_guarded_until(
         copy_text(&transcript, true)?;
         return Ok("Copied".to_owned());
     }
-    wait_for_modifiers(modifier_release_guard, stopped, &cancelled)?;
-    ensure!(!cancelled(), "Clipboard delivery cancelled");
+    let waited = wait_for_modifiers(modifier_release_guard, stopped, &cancelled);
+    if cancelled() {
+        restore_after_paste(previous, transcript, &mut selection, false);
+        bail!("Clipboard delivery cancelled");
+    }
+    waited?;
     let id = target.and_then(window_id);
     let focused = || id.is_some_and(|id| same_focus(id) || refocus(id));
     let app_id = target
@@ -546,7 +569,7 @@ pub fn deliver_guarded_until(
             &cancelled,
         )?;
     }
-    let unsaved = previous.is_none();
+    let unsaved = matches!(previous, None | Some(Clipboard::Secret));
     restore_after_paste(previous, transcript, &mut selection, false);
     let submitted = if press_enter && !terminal {
         thread::sleep(Duration::from_millis(50));

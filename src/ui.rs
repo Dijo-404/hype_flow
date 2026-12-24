@@ -737,7 +737,7 @@ impl Home {
             (
                 "press_enter",
                 "Press Enter after pasting",
-                "Sends chat messages right away. Never used in terminals.",
+                "Sends chat messages right away. Not used in terminal apps, but it is used in the terminal inside VS Code.",
                 &dictation,
             ),
             (

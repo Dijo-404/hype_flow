@@ -16,6 +16,7 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawFd},
     path::{Component, Path, PathBuf},
     process::Command,
+    thread,
     time::{Duration, Instant},
 };
 use tar::Archive;
@@ -41,8 +42,7 @@ const QUANTIZED_FILES: &[&str] = &[
     "tokens.txt",
 ];
 const SESSION_FILE: &str = "setup-session.cfg";
-const SESSION: &str =
-    "EnableCpuMemArena=0\nEnableMemPattern=0\nSessionConfig.session.intra_op.allow_spinning=0\n";
+const SESSION: &str = "EnableCpuMemArena=0\nEnableMemPattern=0\nSessionConfig.session.intra_op.spin_duration_us=100\n";
 const MODEL_BYTES: u64 = 663_043_117;
 const PUBLISHED_ENCODER_BYTES: u64 = 654_040_552;
 const RUNTIME_ROOM: u64 = 150_000_000;
@@ -152,7 +152,7 @@ pub fn provider(values: &Config) -> String {
     }
 }
 
-pub const NATIVE_VERSION: &str = "13";
+pub const NATIVE_VERSION: &str = "14";
 const TOKENIZER_REVISION: &str = "7a16ff98b72e5b0beba6f182a5357c704d977b15";
 const TOKENIZER_SHA256: &str = "07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9";
 const AUDIO_MODELS: &[(&str, &str, &str)] = &[
@@ -211,6 +211,11 @@ const GRAMMAR_SOURCE: (&str, &str) = (
     "fe80ee10aa344b9aa3ffd8a11e1c8b7bc5fefca79df0e03d1599629b7cb47af3",
 );
 const GRAMMAR_ROOM: u64 = 550_000_000;
+const GRAMMAR_RETRIES: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+    Duration::from_secs(900),
+];
 const OLD_GRAMMAR_NAME: &str = "og-gector-bert-en-int8";
 const OLD_GRAMMAR_FILES: &[&str] = &[
     GRAMMAR_MODEL,
@@ -232,6 +237,31 @@ pub fn grammar_ready(values: &Config) -> bool {
 }
 
 pub fn install_grammar(values: &Config, progress: impl Fn(&str)) -> Result<bool> {
+    if !assets_ready(values) {
+        return Ok(false);
+    }
+    retry(&GRAMMAR_RETRIES, || {
+        if Config::load().is_ok_and(|saved| !saved.fix_grammar) {
+            return Ok(false);
+        }
+        fetch_grammar(values, &progress).inspect_err(|_| {
+            progress("Could not get the grammar model. Check your internet connection and free disk space.");
+        })
+    })
+}
+
+fn retry<T>(waits: &[Duration], mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    for wait in waits {
+        match attempt() {
+            Err(error) => eprintln!("Trying again in {} s: {error:#}", wait.as_secs()),
+            done => return done,
+        }
+        thread::sleep(*wait);
+    }
+    attempt()
+}
+
+fn fetch_grammar(values: &Config, progress: &impl Fn(&str)) -> Result<bool> {
     let lock = setup_lock(&data_dir(), "grammar.lock")?;
     if lock.try_lock().is_err() {
         return Ok(false);
@@ -253,16 +283,17 @@ pub fn install_grammar(values: &Config, progress: impl Fn(&str)) -> Result<bool>
             &format!("{GRAMMAR_URL}/{name}"),
             &directory.join(name),
             expected,
-            &progress,
+            &|_| {},
         )
     };
+    progress("Downloading the grammar model…");
     for (name, expected) in &GRAMMAR_FILES[1..] {
         fetch(name, expected)?;
     }
     if !directory.join(GRAMMAR_MODEL).is_file() {
-        ensure_space(&directory, GRAMMAR_ROOM)?;
-        fetch(GRAMMAR_SOURCE.0, GRAMMAR_SOURCE.1)?;
         let source = directory.join(GRAMMAR_SOURCE.0);
+        ensure_space(&directory, GRAMMAR_ROOM.saturating_sub(downloaded(&source)))?;
+        fetch(GRAMMAR_SOURCE.0, GRAMMAR_SOURCE.1)?;
         progress("Preparing the grammar model");
         let stage = directory.join(STAGE_PREFIX);
         let _ = fs::remove_dir_all(&stage);
@@ -308,6 +339,20 @@ fn checksum(path: &Path) -> Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+fn partial(path: &Path) -> PathBuf {
+    let mut partial = path.as_os_str().to_os_string();
+    partial.push(".part");
+    partial.into()
+}
+
+fn downloaded(path: &Path) -> u64 {
+    [path, &partial(path)]
+        .into_iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|info| info.len())
+        .sum()
+}
+
 fn download(
     client: &Client,
     url: &str,
@@ -324,9 +369,7 @@ fn download(
         return Ok(());
     }
     fs::create_dir_all(path.parent().context("Missing asset directory")?)?;
-    let mut suffix = path.as_os_str().to_os_string();
-    suffix.push(".part");
-    let partial = PathBuf::from(suffix);
+    let partial = partial(path);
     let mut offset = match fs::symlink_metadata(&partial) {
         Ok(info) => {
             ensure!(info.is_file(), "Invalid partial download for {name}");
@@ -715,7 +758,7 @@ pub fn ensure_installed(values: &Config) -> Result<()> {
             && (wrong_encoder_for_cpu(&model, &spec, rebuild::supported())
                 || worker_differs(&shipped, Path::new(&values.server))))
     {
-        if managed && spec.name == MODEL_NAME && rebuild::supported() {
+        if managed {
             write_session(&model)?;
         }
         println!("Speech model already installed");
@@ -807,12 +850,11 @@ fn install_from(
     } else if upgrades {
         specification.installed_bytes()
     } else {
-        let cached = [&model_archive, &model_archive.with_extension("bz2.part")]
-            .into_iter()
-            .filter_map(|path| fs::metadata(path).ok())
-            .map(|info| info.len())
-            .sum();
-        fresh_install_room(specification, rebuild::supported(), cached)
+        fresh_install_room(
+            specification,
+            rebuild::supported(),
+            downloaded(&model_archive),
+        )
     };
     ensure_space(root, RUNTIME_ROOM + room)?;
     let archive = downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2"));
@@ -916,9 +958,7 @@ fn install_from(
             }
         }
     }
-    if rebuilds {
-        write_session(if reuse_model { &model_target } else { &model })?;
-    }
+    write_session(if reuse_model { &model_target } else { &model })?;
 
     let runtime_target = backend.join("parakeet");
     let server_target = runtime_target.join("recognizer");
@@ -1270,7 +1310,38 @@ mod tests {
     }
 
     #[test]
+    fn grammar_waits_for_the_speech_model() {
+        let root = tempfile::tempdir().unwrap();
+        let values = Config {
+            model: root.path().join("model").to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        assert!(!install_grammar(&values, |message| panic!("{message}")).unwrap());
+    }
+
+    #[test]
+    fn a_failed_download_is_tried_again_a_limited_number_of_times() {
+        let waits = [Duration::ZERO; 3];
+        for (working, attempts) in [(1, 1), (3, 3), (9, 4)] {
+            let mut tried = 0;
+            let result = retry(&waits, || {
+                tried += 1;
+                ensure!(tried == working, "offline");
+                Ok(())
+            });
+            assert_eq!((result.is_ok(), tried), (working < 9, attempts));
+        }
+    }
+
+    #[test]
     fn disk_check_counts_only_what_a_fresh_install_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let asset = root.path().join("model.onnx");
+        assert_eq!(downloaded(&asset), 0);
+        fs::write(root.path().join("model.onnx.part"), "part").unwrap();
+        assert_eq!(downloaded(&asset), 4);
+        fs::write(&asset, "whole").unwrap();
+        assert_eq!(downloaded(&asset), 9);
         let unified = model_spec("unified").unwrap();
         let megabytes =
             |vnni, cached| (RUNTIME_ROOM + fresh_install_room(&unified, vnni, cached)) / 1_000_000;
@@ -1341,10 +1412,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::read_to_string(&own).unwrap(), "own");
-        if rebuild::supported() {
-            assert!(!session.is_symlink());
-            assert_eq!(fs::read_to_string(&session).unwrap(), SESSION);
-        }
+        assert!(!session.is_symlink());
+        assert_eq!(fs::read_to_string(&session).unwrap(), SESSION);
         assert!(!interrupted.exists() && saved.exists());
         assert!(!previous.join(rebuild::MODEL).exists());
         assert!(!previous.join(rebuild::WEIGHTS).exists());

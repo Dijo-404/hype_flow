@@ -29,7 +29,12 @@ contexts! {
         r"\s*(?:[^\s\w]|$)";
     TO_MUCH: r"(?i)\b(?:got|came|down|used)\s+<to>\s+(?:much|many)\b";
     NO_EFFECT: r"(?i)\b(?:no|the|an|actual)\s+<affect>\s+(?:on|of)\b";
-    WRITE_ACCESS: r"(?i)<write>\s+(?:access|permissions?)\b";
+    NOUN_PAIR: r"(?i)<write>\s+(?:access|permissions?)\b|"
+        r"\b(?:have|has|had)\s+(?:\w+\s+)?<(?:build|change|click|commit|debug|deploy|edit|fetch|"
+        r"import|install|launch|merge|print|pull|push|release|share|start)>\s+(?:access|buttons|"
+        r"conflicts|errors|events|hooks|keys|logs|notes|options|requests|scripts|statements|tags|"
+        r"times|tools)\b";
+    PRONOUN_KNOW: r"(?i)\b(?:i|you|we|they)\s+<know>";
     QUANTITY: r"(?i)\b(?:two|three|four|five|six|seven|eight|nine|ten|\w+teen|\w+ty|hundred|"
         r"thousand|\d+|many|several|few|these|those|both|all|couple of|lots? of|one of \w+|"
         r"different|some)\s+(?:[\w-]+\s+){0,2}<";
@@ -54,7 +59,8 @@ contexts! {
     CUT_OFF: r"(?i)^\s*<(?:are|is)>\s+what\b";
     AFTER_PREPOSITION: r"(?i)\b(?:before|after|on|upon|at|during|for|by)\s+<";
     YEAR: r"(?i)\b(?:\w+teen|twenty)\s+(?:ten|eleven|twelve|\w+teen|\w+ty)(?:[\s-]\w+)?\s+<";
-    ROLE: r"(?i)<(?:lead|support|cover|point)>\s+(?:on|for|of|at|in|this)\b|<go>\s+for\b";
+    ROLE: r"(?i)<(?:lead|support|cover|point)>\s+(?:on|for|of|at|in|this)\b|<go>\s+for\b|"
+        r"<(?:merge|deploy|launch|ship|release)>\s+ready\b";
     CLAUSE: r"(?i)(?:[,;]|\b(?:and|but|because|so|when|while|if|that|who|which)\b).*<";
 }
 
@@ -86,7 +92,7 @@ const RULES: &[(&str, f32, Contexts, Contexts)] = &[
         ),
         0.6,
         &[],
-        &[&BEFORE_PUNCTUATION],
+        &[&BEFORE_PUNCTUATION, &PRONOUN_KNOW],
     ),
     (
         "(?i)^are is ",
@@ -157,7 +163,7 @@ const RULES: &[(&str, f32, Contexts, Contexts)] = &[
     (r"^[a-z].*\$TRANSFORM_VERB_VBZ_VB$", 0.99, &[], PLURAL),
     (r"^[a-z].*_VBG$", 0.9, &[&PERSON_BE], &[&ROLE]),
     (r"^[a-z].*_VBG$", 0.9, &[], &[&BE, &AFTER_PREPOSITION]),
-    (r"^[a-z].*\$TRANSFORM_VERB_", 0.9, &[], &[&WRITE_ACCESS]),
+    (r"^[a-z].*\$TRANSFORM_VERB_", 0.9, &[], &[&NOUN_PAIR]),
 ];
 static EDITS: LazyLock<RegexSet> =
     LazyLock::new(|| RegexSet::new(RULES.iter().map(|rule| rule.0)).unwrap());
@@ -355,6 +361,16 @@ mod tests {
             ("The last write wins.", "write", "right", "", false),
             ("I have write a letter.", "write", "written", done, true),
             ("I have write access.", "write", "written", done, false),
+            ("We have merge conflicts.", "merge", "merged", done, false),
+            ("We had some build errors.", "build", "built", done, false),
+            ("We have merge branches.", "merge", "merged", done, true),
+            ("I have update docs.", "update", "updated", done, true),
+            ("He has never went places.", "went", "gone", done, true),
+            ("We are merge ready.", "merge", "merging", going, false),
+            ("I am get ready.", "get", "getting", going, true),
+            ("The sort of you know new part.", "know", "no", "", false),
+            ("There is know reason to.", "know", "no", "", true),
+            ("I no what you mean.", "no", "know", "", true),
             ("We are live now.", "live", "living", going, false),
             ("I think pandas is slow.", "is", "are", "", false),
             ("I now that.", "now", "know", "", true),

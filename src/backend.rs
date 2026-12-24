@@ -505,11 +505,10 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn revive(&self, epoch: u64, cancelled: &impl Fn() -> bool) -> Result<()> {
-        if self.worker.lock().unwrap().is_some() {
-            return Ok(());
+    pub(crate) fn revive(&self, epoch: u64, cancelled: &impl Fn() -> bool) {
+        if self.worker.lock().unwrap().is_none() {
+            let _ = self.ensure_scoped(epoch, cancelled);
         }
-        self.ensure_scoped(epoch, cancelled)
     }
 
     pub(crate) fn expected_decode(&self, bytes: usize) -> f64 {
@@ -687,6 +686,20 @@ impl Engine {
     }
 
     pub(crate) fn transcribe_detailed_scoped(
+        &self,
+        pcm: &[u8],
+        epoch: u64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Transcription> {
+        self.transcribe_once(pcm, epoch, cancelled)
+            .or_else(|error| {
+                self.ensure_scoped(epoch, cancelled)?;
+                eprintln!("Trying speech inference again: {error:#}");
+                self.transcribe_once(pcm, epoch, cancelled)
+            })
+    }
+
+    pub(crate) fn transcribe_once(
         &self,
         pcm: &[u8],
         epoch: u64,

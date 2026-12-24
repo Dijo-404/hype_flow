@@ -5,7 +5,7 @@ model_variant = "unified"  # or "low-memory" (TDT) or "parakeet-ctc"; next downl
 input_target = "auto"
 paste = true
 trailing_space = false  # adds a space after each dictation
-press_enter = false  # after pasting; never in terminals; needs paste = true
+press_enter = false  # after pasting; not in terminal apps, but also in VS Code's terminal; needs paste = true
 sounds = true  # at start and stop
 pause_media = true  # music and videos continue when you finish
 # Opt-in modifier polling on already-readable Linux keyboard devices.

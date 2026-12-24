@@ -1,4 +1,4 @@
-use crate::backend::{PCM_LIMIT, pcm_from_wav, wav_header};
+use crate::backend::{PCM_LIMIT, RATE, pcm_from_wav, wav_header};
 use anyhow::{Context, Result, ensure};
 use std::{
     env,
@@ -88,17 +88,14 @@ fn pcm(path: &Path) -> Result<Vec<u8>> {
     ensure!(
         metadata.is_file()
             && metadata.uid() == unsafe { libc::getuid() }
-            && metadata.len() <= PCM_LIMIT as u64,
+            && metadata.len() <= (PCM_LIMIT + RATE) as u64,
         "Unsafe or oversized recording"
     );
     let mut bytes = Vec::new();
     Read::by_ref(&mut file)
-        .take(PCM_LIMIT as u64 + 1)
+        .take(PCM_LIMIT as u64)
         .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= PCM_LIMIT && bytes.len().is_multiple_of(2),
-        "Invalid recovery PCM"
-    );
+    ensure!(bytes.len().is_multiple_of(2), "Invalid recovery PCM");
     Ok(bytes)
 }
 
@@ -278,6 +275,13 @@ mod tests {
         fs::write(&saved, wav_bytes(&[7, 0])).unwrap();
         assert_eq!(retain(&spool, "failed").unwrap(), Some(saved));
         assert!(!spool.exists());
+        let long = begin().unwrap();
+        fs::write(&long, vec![0; PCM_LIMIT + RATE]).unwrap();
+        retain(&long, "history").unwrap();
+        assert!(!long.exists());
+        assert_eq!(last("history").unwrap().len(), PCM_LIMIT);
+        fs::write(&long, vec![0; PCM_LIMIT + RATE + 2]).unwrap();
+        assert!(retain(&long, "history").is_err());
         clear().unwrap();
         assert!(last("failed").is_err());
         assert!(link.symlink_metadata().is_ok());

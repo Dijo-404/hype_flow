@@ -1,6 +1,6 @@
 use std::env;
 use std::ffi::{CStr, CString, OsStr};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -30,6 +30,9 @@ const QUIET_VAD_THRESHOLD: f32 = 0.15;
 const MAX_GAIN: f32 = 10.0;
 const PAD_BEFORE: i64 = 7_200;
 const PAD_AFTER: i64 = 3_200;
+const VOICE_MARGIN: usize = 1_600;
+const VOICE_PAD: usize = 4_000;
+const SURE: f64 = -0.5;
 const USAGE: u8 = 64;
 const TEXT_REQUEST: usize = 1 << 31;
 const MAX_TEXT: usize = 16 * 1024;
@@ -294,6 +297,7 @@ struct Decoder<'api> {
     denoiser: Option<Native<'api, SherpaOnnxOfflineSpeechDenoiser>>,
     punctuation: Option<Native<'api, SherpaOnnxOnlinePunctuation>>,
     recognizer: Native<'api, SherpaOnnxOfflineRecognizer>,
+    boosted: String,
     maximum: usize,
     preserve_pauses: bool,
     normalize_gain: bool,
@@ -336,6 +340,14 @@ impl<'api> Decoder<'api> {
             config.model_config.bpe_vocab = options.vocabulary.as_ptr();
         }
 
+        let boosted = options
+            .hotwords
+            .as_ref()
+            .map(|(file, _)| fs::read_to_string(OsStr::from_bytes(file.as_bytes())));
+        let boosted = boosted
+            .transpose()
+            .context("read the vocabulary")?
+            .unwrap_or_default();
         let recognizer = Native::new(
             api,
             keep_out_of_cache(&options.encoder, || unsafe {
@@ -429,6 +441,7 @@ impl<'api> Decoder<'api> {
             denoiser,
             punctuation,
             recognizer,
+            boosted,
             maximum: options.max_piece_seconds * SAMPLE_RATE as usize,
             preserve_pauses: options.ctc.is_some(),
             normalize_gain: options.normalize_gain,
@@ -467,10 +480,18 @@ impl<'api> Decoder<'api> {
         }
         drop(clean);
         let quiet = self.normalize_gain && normalize_gain(&mut audio) == MAX_GAIN;
+        if quiet
+            && audio.len() < 2 * SAMPLE_RATE as usize
+            && let Some(vad) = &self.vad
+            && speech_only(api, vad.as_ptr(), &audio, false)?.0.is_empty()
+        {
+            return send_result(output, b"{\"text\":\"\"}").context("write empty result");
+        }
         let audible = self.soft_speech_retry && audible_speech(&audio);
         let vad = if quiet { &self.quiet_vad } else { &self.vad };
-        let (audio, time_map, fallback) = if let Some(vad) = vad {
-            let (speech, time_map) = speech_only(api, vad.as_ptr(), &audio, self.preserve_pauses)?;
+        let (audio, time_map, retry) = if let Some(vad) = vad {
+            let (speech, time_map, voice) =
+                speech_only(api, vad.as_ptr(), &audio, self.preserve_pauses)?;
             let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
             let mut stderr = io::stderr().lock();
             if speech.is_empty() {
@@ -486,21 +507,23 @@ impl<'api> Decoder<'api> {
             } else {
                 let kept = speech.len() as f32 / SAMPLE_RATE as f32;
                 let _ = writeln!(stderr, "vad kept {kept:.2} of {seconds:.2} s");
-                let fallback = (audible && speech != audio).then_some(audio);
-                (speech, time_map, fallback)
+                (speech, time_map, audible.then(|| padded(&audio, voice)))
             }
         } else {
             (audio, Vec::new(), None)
         };
         let mut response = self.decode_audio(audio, &time_map)?;
-        if let Some(fallback) = fallback {
+        if let Some((voice, map)) = retry {
             let value: serde_json::Value = serde_json::from_slice(&response)?;
-            if value
-                .get("text")
-                .and_then(serde_json::Value::as_str)
+            if value["text"]
+                .as_str()
                 .is_some_and(|text| text.trim().is_empty())
             {
-                response = self.decode_audio(fallback, &[])?;
+                let mut retried = serde_json::from_slice(&self.decode(voice)?)?;
+                if sure(&retried) {
+                    remap_timestamps(&mut retried, 0, &[map]);
+                    response = serde_json::to_vec(&retried)?;
+                }
             }
         }
         if let Some(punctuation) = &self.punctuation {
@@ -611,7 +634,11 @@ impl<'api> Decoder<'api> {
         Ok(response)
     }
 
-    fn decode(&self, audio: Vec<f32>) -> Result<Vec<u8>> {
+    fn decode(&self, mut audio: Vec<f32>) -> Result<Vec<u8>> {
+        // A last word that fills the encoder's last 80 ms step is often lost.
+        if !self.preserve_pauses && matches!((audio.len() + 80) / 160 % 8, 7 | 0) {
+            audio.resize(audio.len() + 320, 0.0);
+        }
         let api = self.api;
         let stream = Native::new(
             api,
@@ -640,6 +667,9 @@ impl<'api> Decoder<'api> {
         let length = unsafe { libc::strnlen(json, MAX_RESULT + 1) };
         ensure!(length <= MAX_RESULT, "result exceeds {MAX_RESULT} bytes");
         let bytes = unsafe { slice::from_raw_parts(json.cast::<u8>(), length) };
+        if guessed(&serde_json::from_slice(bytes)?, &self.boosted) {
+            return Ok(b"{\"text\":\"\"}".to_vec());
+        }
         Ok(bytes.to_vec())
     }
 }
@@ -649,8 +679,9 @@ fn speech_only(
     vad: *const SherpaOnnxVoiceActivityDetector,
     samples: &[f32],
     preserve_pauses: bool,
-) -> Result<(Vec<f32>, Vec<SpeechRange>)> {
+) -> Result<(Vec<f32>, Vec<SpeechRange>, std::ops::Range<usize>)> {
     let mut speech = Vec::new();
+    let mut voice = samples.len()..0;
     let mut time_map = Vec::new();
     speech
         .try_reserve_exact(samples.len())
@@ -677,6 +708,8 @@ fn speech_only(
         )
         .context("get voice activity segment")?;
         let start = i64::from(segment.get().start);
+        voice.start = voice.start.min(start as usize);
+        voice.end = (start + i64::from(segment.get().n)) as usize;
         let end = (start + i64::from(segment.get().n) + PAD_AFTER).min(samples.len() as i64);
         // CTC recognition is sensitive to replacing interior pauses with
         // synthetic audio. Keep the original timing inside the bounded piece.
@@ -687,7 +720,7 @@ fn speech_only(
         };
         if end > start {
             if covered > 0 && start > covered {
-                speech.resize(speech.len() + 1600, 0.0);
+                speech.resize(speech.len() + (start - covered).min(1600) as usize, 0.0);
             }
             time_map.push(SpeechRange {
                 processed_start: speech.len(),
@@ -700,7 +733,31 @@ fn speech_only(
         drop(segment);
         unsafe { (api.SherpaOnnxVoiceActivityDetectorPop)(vad) };
     }
-    Ok((speech, time_map))
+    Ok((speech, time_map, voice))
+}
+
+fn padded(audio: &[f32], voice: std::ops::Range<usize>) -> (Vec<f32>, SpeechRange) {
+    let start = voice.start.saturating_sub(VOICE_MARGIN);
+    let voice = &audio[start..(voice.end + VOICE_MARGIN).min(audio.len())];
+    let silence = [0.0; VOICE_PAD];
+    let range = SpeechRange {
+        processed_start: VOICE_PAD,
+        processed_end: VOICE_PAD + voice.len(),
+        source_start: start,
+    };
+    ([&silence, voice, &silence].concat(), range)
+}
+
+fn guessed(result: &serde_json::Value, boosted: &str) -> bool {
+    let text = result["text"].as_str().unwrap_or_default().trim();
+    let text = text.trim_end_matches(['.', ',', '?', '!']);
+    boosted.lines().any(|term| term.eq_ignore_ascii_case(text)) && !sure(result)
+}
+
+fn sure(result: &serde_json::Value) -> bool {
+    let scores = result["ys_log_probs"].as_array().into_iter().flatten();
+    let scores: Vec<f64> = scores.filter_map(serde_json::Value::as_f64).collect();
+    scores.iter().sum::<f64>() >= SURE * scores.len() as f64
 }
 
 struct SpeechRange {
@@ -1017,6 +1074,30 @@ mod tests {
         click[100] = 0.5;
         assert!(!audible_speech(&click));
         assert!(audible_speech(&vec![0.03; 1600]));
+    }
+
+    #[test]
+    fn a_retry_surrounds_the_voice_with_silence_and_needs_sure_words() {
+        let (audio, range) = padded(&vec![0.5; 32_000], 1_000..20_000);
+        assert_eq!(audio.len(), 21_600 + 2 * VOICE_PAD);
+        assert_eq!((audio[VOICE_PAD - 1], audio[VOICE_PAD]), (0.0, 0.5));
+        assert_eq!(source_seconds(1.25, &[range]), 1.0);
+        assert!(sure(&serde_json::json!({"ys_log_probs": [-0.9, 0.0]})));
+        assert!(!sure(&serde_json::json!({"ys_log_probs": [-0.9, -0.2]})));
+        assert!(sure(&serde_json::json!({"text": "no scores"})));
+    }
+
+    #[test]
+    fn a_vocabulary_word_alone_needs_to_be_sure() {
+        let guessed = |text, score| {
+            let result = serde_json::json!({"text": text, "ys_log_probs": [score]});
+            guessed(&result, "Claude\nHype Flow")
+        };
+        assert!(guessed(" Claude.", -0.6));
+        assert!(guessed("hype flow", -0.6));
+        assert!(!guessed("Claude.", -0.4));
+        assert!(!guessed("Ask Claude.", -0.6));
+        assert!(!guessed("", -0.6));
     }
 
     #[test]

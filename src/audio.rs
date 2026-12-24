@@ -21,10 +21,12 @@ const CHUNK: usize = 1600;
 const PREROLL_BYTES: usize = RATE;
 const HOLD_TIME: Duration = Duration::from_secs(30);
 const FIRST_AUDIO_TIMEOUT: Duration = Duration::from_secs(5);
+const LAST_WORD: Duration = Duration::from_millis(150);
 const DIAGNOSTIC_LIMIT: usize = 400;
 const TRIAL_TIME: f64 = 0.9;
 const TRIAL_PAUSE: usize = RATE * 3 / 5;
 const TRIAL_MINIMUM: usize = RATE * 2;
+pub(crate) const MIN_RECORDING_BYTES: usize = RATE * 2 * 3 / 10;
 
 type FrameCallback = Arc<dyn Fn(f64, f64) + Send + Sync>;
 type EndCallback = Arc<dyn Fn() + Send + Sync>;
@@ -102,7 +104,7 @@ impl Committed {
         if let Some(limit) = piece.trial {
             let length = piece.pcm.len();
             if engine.expected_decode(length) <= TRIAL_TIME {
-                match engine.transcribe_detailed_scoped(&piece.pcm, epoch, &|| false) {
+                match engine.transcribe_once(&piece.pcm, epoch, &|| false) {
                     Ok(heard) if heard.text.is_empty() => {}
                     Ok(heard) => {
                         self.trial = Some(Trial {
@@ -111,13 +113,13 @@ impl Committed {
                             heard,
                         });
                     }
-                    Err(_) => engine.revive(epoch, cancelled)?,
+                    Err(_) => engine.revive(epoch, cancelled),
                 }
             }
         } else {
             let heard = match trial.filter(|trial| trial.length == piece.pcm.len()) {
                 Some(trial) => trial.heard,
-                None => engine.transcribe_detailed_scoped(&piece.pcm, epoch, cancelled)?,
+                None => engine.transcribe_detailed_scoped(&piece.pcm, epoch, &|| false)?,
             };
             self.push(&piece.pcm, heard);
         }
@@ -140,7 +142,7 @@ impl Committed {
         engine: &Engine,
         epoch: u64,
         cancelled: &impl Fn() -> bool,
-    ) -> Result<bool> {
+    ) -> bool {
         let spaces = self.cleaned.match_indices(char::is_whitespace);
         let end = spaces
             .map(|(index, _)| index)
@@ -149,10 +151,10 @@ impl Committed {
             .find(|end| *end > self.checked);
         if let Some(end) = end {
             engine.grammar_edits(&self.cleaned[..end], &|| false);
-            engine.revive(epoch, cancelled)?;
+            engine.revive(epoch, cancelled);
             self.checked = end;
         }
-        Ok(end.is_some())
+        end.is_some()
     }
 
     pub fn finish(
@@ -195,7 +197,7 @@ pub fn transcribe_eager(
         session.feed(chunk);
         if let Ok(piece) = receiver.try_recv() {
             committed.receive(engine, piece, epoch, &|| false, &clean)?;
-            while committed.check_sentence(engine, epoch, &|| false)? {}
+            while committed.check_sentence(engine, epoch, &|| false) {}
         }
     }
     committed.finish(session.pcm.make_contiguous(), |tail| {
@@ -256,7 +258,6 @@ impl PieceQueue {
 struct Session {
     pcm: VecDeque<u8>,
     started: Instant,
-    received: bool,
     ended: bool,
     recorded: usize,
     frame_bytes: usize,
@@ -272,7 +273,6 @@ impl Session {
         Self {
             pcm: VecDeque::new(),
             started: Instant::now(),
-            received: false,
             ended: false,
             recorded: 0,
             frame_bytes: 0,
@@ -293,6 +293,15 @@ impl Session {
         }
     }
 
+    fn speaking(&mut self) -> bool {
+        let pcm = &*self.pcm.make_contiguous();
+        let limit = (0.02 * power(pcm)).max(3.0 * quietest(pcm));
+        let latest = pcm.rchunks(CHUNK).take(2);
+        !self.ended
+            && pcm.len() >= TRIAL_PAUSE
+            && latest.filter(|step| power(step) > limit).count() == 2
+    }
+
     fn end(&mut self) -> Option<EndCallback> {
         (!std::mem::replace(&mut self.ended, true)).then(|| Arc::clone(&self.on_end))
     }
@@ -301,7 +310,6 @@ impl Session {
         if self.ended {
             return (None, None);
         }
-        self.received = true;
         let accepted = data.len().min(PCM_LIMIT - self.recorded);
         let data = &data[..accepted];
         if let Some(spool) = &mut self.spool
@@ -393,8 +401,10 @@ static IDLE: Mutex<IdleCapture> = Mutex::new(IdleCapture {
 
 impl Capture {
     fn open(target: &str, session: Session) -> Result<Self> {
-        let mut command = Command::new("pw-record");
+        let mut command = Command::new("stdbuf");
         command.args([
+            "-o0",
+            "pw-record",
             "--raw",
             "--format",
             "s16",
@@ -540,7 +550,7 @@ fn read_capture(
                 return Ok(());
             }
             if state.session.as_ref().is_some_and(|session| {
-                !session.received && session.started.elapsed() >= FIRST_AUDIO_TIMEOUT
+                session.recorded == 0 && session.started.elapsed() >= FIRST_AUDIO_TIMEOUT
             }) {
                 bail!("No microphone audio. Check the selected input device and PipeWire.");
             }
@@ -650,7 +660,6 @@ impl Recorder {
                     {
                         session.spool_failed(error);
                     }
-                    session.received = true;
                     state.session = Some(session);
                     state.expires = None;
                     drop(state);
@@ -706,7 +715,7 @@ impl Recorder {
         let interrupted = Arc::clone(&cancelled);
         let worker = thread::spawn(move || {
             let cancelled = || interrupted.load(Ordering::Acquire);
-            engine.ensure_scoped(epoch, &cancelled)?;
+            let _ = engine.ensure_scoped(epoch, &|| false);
             drop(loading);
             let mut committed = Committed::default();
             loop {
@@ -714,7 +723,7 @@ impl Recorder {
                     Ok(piece) => piece,
                     Err(mpsc::TryRecvError::Disconnected) => break,
                     Err(mpsc::TryRecvError::Empty) => {
-                        if committed.check_sentence(&engine, epoch, &cancelled)? {
+                        if committed.check_sentence(&engine, epoch, &cancelled) {
                             continue;
                         }
                         let Ok(piece) = receiver.recv() else { break };
@@ -742,24 +751,27 @@ impl Recorder {
 
     pub fn stop_eager(mut self, after_stop: impl FnOnce()) -> Result<(Vec<u8>, Committed, usize)> {
         let eager = self.eager.take();
-        let recorded = self
-            .capture
-            .state
-            .lock()
-            .unwrap()
-            .session
-            .as_ref()
-            .map_or(0, |session| session.recorded);
+        let deadline = Instant::now() + LAST_WORD;
+        let recorded = loop {
+            let mut state = self.capture.state.lock().unwrap();
+            let session = state.session.as_mut();
+            let recorded = session.as_ref().map_or(0, |session| session.recorded);
+            if Instant::now() >= deadline || !session.is_some_and(Session::speaking) {
+                break recorded;
+            }
+            drop(state);
+            thread::sleep(Duration::from_millis(5));
+        };
         let pcm = self.stop()?;
         after_stop();
         let text = match eager {
-            Some(mut worker) => worker
+            Some(mut worker) if recorded >= MIN_RECORDING_BYTES => worker
                 .thread
                 .take()
                 .expect("eager thread is present")
                 .join()
                 .map_err(|_| anyhow::anyhow!("Speech inference thread failed"))??,
-            None => Committed::default(),
+            _ => Committed::default(),
         };
         Ok((pcm, text, recorded))
     }
@@ -796,8 +808,10 @@ impl Recorder {
             }
         }
         thread::spawn(move || drop(capture));
-        if let Some(error) = old_error {
-            bail!(error);
+        match old_error {
+            Some(error) if session.recorded < RATE => bail!(error),
+            Some(error) => eprintln!("{error}"),
+            None => {}
         }
         Ok(Vec::from(session.pcm))
     }
@@ -877,6 +891,66 @@ mod session_tests {
         let (transcript, skipped) = committed().finish(&tail, |_| Ok(heard("late"))).unwrap();
         assert!(!skipped);
         assert_eq!(transcript.text, "words late");
+    }
+
+    #[test]
+    fn stop_waits_for_the_end_of_a_word_only_while_someone_speaks() {
+        let tone = |level: i16| level.to_le_bytes().repeat(CHUNK / 2);
+        let recorder = |levels: &[(i16, usize)]| {
+            let mut session = session();
+            for (level, chunks) in levels {
+                (0..*chunks).for_each(|_| drop(session.feed(&tone(*level))));
+            }
+            let state = CaptureState {
+                session: Some(session),
+                ring: VecDeque::new(),
+                expires: None,
+                closed: false,
+                failure: None,
+            };
+            let capture = Capture {
+                target: String::new(),
+                state: Arc::new(Mutex::new(state)),
+                closing: Arc::default(),
+                input: None,
+            };
+            Recorder {
+                capture,
+                hold: false,
+                idle_epoch: 0,
+                eager: None,
+            }
+        };
+        let speaking = |levels: &[(i16, usize)]| {
+            let recorder = recorder(levels);
+            let mut state = recorder.capture.state.lock().unwrap();
+            state.session.as_mut().unwrap().speaking()
+        };
+        assert!(speaking(&[(100, 10), (3000, 20)]));
+        assert!(speaking(&[(1000, 10), (3000, 20)]));
+        assert!(!speaking(&[(3000, 20), (100, 2)]));
+        assert!(!speaking(&[(2000, 20), (1000, 10)]));
+        assert!(!speaking(&[(3000, 20), (100, 4), (20000, 1)]));
+        assert!(!speaking(&[(1000, 10), (1500, 10)]));
+        assert!(!speaking(&[(1000, 4)]));
+        assert!(!speaking(&[(0, 20)]));
+        assert!(!speaking(&[]));
+
+        let spoken = recorder(&[(100, 10), (3000, 20)]);
+        let state = Arc::clone(&spoken.capture.state);
+        let word = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            let rest = [tone(3000), tone(100), tone(100)].concat();
+            feed_capture(&state, &rest);
+        });
+        let (pcm, _, recorded) = spoken.stop_eager(|| {}).unwrap();
+        word.join().unwrap();
+        assert_eq!((pcm.len(), recorded), (33 * CHUNK, 33 * CHUNK));
+
+        let endless = recorder(&[(100, 10), (3000, 20)]);
+        let started = Instant::now();
+        endless.stop_eager(|| {}).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(400));
     }
 
     #[test]

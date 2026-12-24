@@ -33,7 +33,7 @@ pub fn run_hook(text: &str, cancelled: impl Fn() -> bool) -> (String, Option<Str
         &mut Command::new(path),
         Some(text.as_bytes()),
         TIMEOUT,
-        true,
+        false,
         cancelled,
     ) {
         Ok(output) => output,

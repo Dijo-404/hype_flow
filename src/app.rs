@@ -1,5 +1,5 @@
 use crate::{
-    audio::{self, Recorder},
+    audio::{self, MIN_RECORDING_BYTES, Recorder},
     backend::Engine,
     cleanup,
     config::{self, Config},
@@ -28,8 +28,9 @@ use std::{
 };
 
 type Transcript = (String, String, Option<String>, bool, std::time::Instant);
-const MIN_RECORDING_BYTES: usize = crate::backend::RATE * 2 * 3 / 10;
 const SHORT_RECORDING: &str = "Recording too short · speak a little longer";
+const MICROPHONE_FAILED: &str = "Could not use the microphone · check that it is connected";
+const CUT_SHORT: &str = "Recording ended before you stopped it";
 
 fn validate_recording_length(bytes: usize) -> Result<()> {
     anyhow::ensure!(bytes >= MIN_RECORDING_BYTES, "{SHORT_RECORDING}");
@@ -79,7 +80,7 @@ struct AppState {
     recorder: Option<Recorder>,
     recording_spool: Option<PathBuf>,
     workers: Vec<thread::JoinHandle<()>>,
-    stop_pending: bool,
+    stop_pending: Option<Option<&'static str>>,
     target: Option<serde_json::Value>,
     media: MediaPause,
     home: Option<Rc<Home>>,
@@ -396,7 +397,7 @@ impl AppState {
             }
             "release" => {
                 if matches!(self.session.phase, "starting" | "recording") {
-                    self.stop();
+                    self.stop(None);
                 }
             }
             "download" => self.download(),
@@ -413,7 +414,7 @@ impl AppState {
                     return;
                 }
                 if matches!(self.session.phase, "starting" | "recording") {
-                    self.stop();
+                    self.stop(None);
                 } else if self.session.busy {
                     if self.session.phase != "idle" {
                         let last = self.last.clone();
@@ -440,7 +441,7 @@ impl AppState {
             return;
         };
         self.live.store(generation, Ordering::Release);
-        self.stop_pending = false;
+        self.stop_pending = None;
         self.engine.prepare();
         if self.values.pause_media {
             self.media.pause();
@@ -501,9 +502,9 @@ impl AppState {
         self.publish("starting", "Opening microphone", true, 0.0, 0.0);
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, cut_short: Option<&'static str>) {
         let Some(recorder) = self.recorder.take() else {
-            self.stop_pending = true;
+            self.stop_pending.get_or_insert(cut_short);
             return;
         };
         let Some(generation) = self.session.stop() else {
@@ -521,16 +522,26 @@ impl AppState {
         self.workers.push(thread::spawn(move || {
             let cancelled = || generation != live.load(Ordering::Acquire);
             let mut recording_too_short = false;
+            let mut captured = false;
             let result = (|| {
-                let (pcm, committed, recorded) = recorder.stop_eager(|| {
-                    if generation != live.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let _ = tx.send_blocking(Event::CaptureStopped(generation));
-                    if values.sounds && generation == live.load(Ordering::Acquire) {
-                        let _ = feedback::play_cue("stop", &runtime);
-                    }
-                })?;
+                let (pcm, committed, recorded) = recorder
+                    .stop_eager(|| {
+                        captured = true;
+                        if generation != live.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let _ = tx.send_blocking(Event::CaptureStopped(generation));
+                        if values.sounds && generation == live.load(Ordering::Acquire) {
+                            let _ = feedback::play_cue("stop", &runtime);
+                        }
+                    })
+                    .map_err(|error| {
+                        if captured {
+                            error
+                        } else {
+                            error.context(MICROPHONE_FAILED)
+                        }
+                    })?;
                 recording_too_short = recorded < MIN_RECORDING_BYTES;
                 validate_recording_length(recorded)?;
                 anyhow::ensure!(
@@ -544,10 +555,14 @@ impl AppState {
                 let silent = committed.text.is_empty() && !pcm.iter().any(|byte| *byte != 0);
                 let (raw, text, note) =
                     finish_recognition(committed, &values, &learned, &engine, cancelled)?;
+                if let (Some(_), Some(note)) = (cut_short, &note) {
+                    eprintln!("{note}");
+                }
+                let note = cut_short.map(Into::into).or(note);
                 Ok((raw, text, note, silent, stopped))
             })();
             if let Some(path) = spool.as_deref() {
-                if cancelled() || recording_too_short {
+                if cancelled() || recording_too_short || !captured {
                     recovery::discard(Some(path));
                 } else if result.is_err() && values.recover_recordings {
                     if let Err(error) = recovery::retain(path, "failed") {
@@ -578,7 +593,7 @@ impl AppState {
             return;
         }
         self.live.store(self.session.generation, Ordering::Release);
-        self.stop_pending = false;
+        self.stop_pending = None;
         self.media.resume();
         if let Some(recorder) = self.recorder.take() {
             recorder.cancel_eager();
@@ -784,9 +799,8 @@ impl AppState {
                         self.recording_spool = spool;
                         self.recorder = Some(recorder);
                         self.target = target;
-                        if self.stop_pending {
-                            self.stop_pending = false;
-                            self.stop();
+                        if let Some(cut_short) = self.stop_pending.take() {
+                            self.stop(cut_short);
                         }
                     }
                     Err(error) => {
@@ -794,7 +808,7 @@ impl AppState {
                         let summary = if error.to_string() == recovery::SPOOL_FAILED {
                             recovery::SPOOL_FAILED
                         } else {
-                            "Could not use the microphone · check that it is connected"
+                            MICROPHONE_FAILED
                         };
                         self.fail(summary, &error);
                     }
@@ -813,7 +827,7 @@ impl AppState {
                 if self.session.current(generation)
                     && matches!(self.session.phase, "starting" | "recording") =>
             {
-                self.stop()
+                self.stop(Some(CUT_SHORT))
             }
             Event::CaptureStopped(generation) if self.session.current(generation) => {
                 self.media.resume();
@@ -827,6 +841,9 @@ impl AppState {
                 self.media.resume();
                 self.session.busy = false;
                 match result {
+                    Err(error) if error.to_string() == MICROPHONE_FAILED => {
+                        self.fail(MICROPHONE_FAILED, &error);
+                    }
                     Err(error) => {
                         self.session.fail();
                         self.workers.push(self.engine.stop_in_background());
@@ -837,11 +854,11 @@ impl AppState {
                         if raw.is_empty() {
                             self.publish(
                                 "done",
-                                if silent {
+                                note.as_deref().unwrap_or(if silent {
                                     "Microphone is silent · check it is not muted"
                                 } else {
                                     "No speech heard"
-                                },
+                                }),
                                 true,
                                 0.0,
                                 0.0,
@@ -880,7 +897,7 @@ impl AppState {
                                 target.as_ref(),
                                 values.paste,
                                 values.trailing_space,
-                                values.press_enter,
+                                values.press_enter && note.as_deref() != Some(CUT_SHORT),
                                 values.modifier_release_guard,
                                 stopped,
                                 &mut copied,
@@ -1124,7 +1141,7 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
                 recorder: None,
                 recording_spool: None,
                 workers: Vec::new(),
-                stop_pending: false,
+                stop_pending: None,
                 target: None,
                 media: MediaPause::default(),
                 home: None,

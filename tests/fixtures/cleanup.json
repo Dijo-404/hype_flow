@@ -418,6 +418,11 @@
     "output": "Claude's answer beat Vercel's docs."
   },
   {
+    "input": "It's called a prison.",
+    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
+    "output": "It's called a prison."
+  },
+  {
     "input": "The cars collide near Cloude",
     "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
     "output": "The cars collide near Claude"
@@ -456,5 +461,10 @@
     "input": "Um. Let me check.",
     "settings": {},
     "output": "Let me check."
+  },
+  {
+    "input": "I called a friend. We moved to the cloud a year ago.",
+    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
+    "output": "I called a friend. We moved to the cloud a year ago."
   }
 ]

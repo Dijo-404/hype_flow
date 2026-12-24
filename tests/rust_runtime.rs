@@ -698,18 +698,25 @@ fn wav_accepts_mono_pcm16_and_rejects_a_different_format() {
 fn capture_reassembles_frames_and_caps_storage_and_reports_exit_once() {
     if std::env::var_os("HYPE_RUNTIME_CAPTURE_FIXTURE").is_none() {
         let temp = TempDir::new().unwrap();
+        std::os::unix::fs::symlink("/usr/bin/stdbuf", temp.path().join("stdbuf")).unwrap();
         executable(
             &temp.path().join("pw-record"),
             r#"#!/usr/bin/python3
 import os, pathlib, sys, time
 mode = sys.argv[sys.argv.index('--target') + 1]
 root = pathlib.Path(__file__).parent
+assert os.environ['_STDBUF_O'] == '0'
 if mode == 'cap':
     os.write(1, b'\x00')
     os.write(1, b'\x40' + b'\x00\x40' * 4800100)
-elif mode == 'exit':
+elif mode in ('exit', 'unplugged'):
+    if mode == 'unplugged':
+        os.write(1, b'\x00\x40' * 16000)
     sys.stderr.write('selected device disappeared\n')
     sys.exit(1)
+elif mode == 'stalls':
+    os.write(1, b'\x00\x40' * 16000)
+    time.sleep(60)
 elif mode == 'held':
     with (root / 'held').open('a') as pid:
         pid.write(str(os.getpid()) + '\n')
@@ -776,8 +783,30 @@ elif mode == 'held':
     )
     .unwrap();
     ended.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(format!("{:#}", recorder.stop().unwrap_err()).contains("selected device disappeared"));
+    let failed = recorder.stop_eager(|| panic!("no audio was captured"));
+    assert!(format!("{:#}", failed.err().unwrap()).contains("selected device disappeared"));
     assert!(ended.try_recv().is_err());
+
+    let start = |target: &str| {
+        let (end, ended) = mpsc::channel();
+        let end = move || end.send(()).unwrap_or_default();
+        let (frame, frames) = mpsc::channel();
+        let frame = move |_, duration| frame.send(duration).unwrap_or_default();
+        let recorder = Recorder::start(target, true, frame, end).unwrap();
+        (recorder, frames, ended)
+    };
+    let (recorder, frames, ended) = start("stalls");
+    while frames.recv_timeout(Duration::from_secs(5)).unwrap() < 1.0 {}
+    assert!(ended.recv_timeout(Duration::from_secs(6)).is_err());
+    assert_eq!(recorder.stop().unwrap().len(), RATE * 2);
+    let (recorder, _, ended) = start("stalls");
+    ended.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(format!("{:#}", recorder.stop().unwrap_err()).contains("No microphone audio"));
+    let (end, ended) = mpsc::channel();
+    let end = move || end.send(()).unwrap();
+    let recorder = Recorder::start("unplugged", false, |_, _| {}, end).unwrap();
+    ended.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(recorder.stop().unwrap().len(), 32_000);
 
     let (frame, frames) = mpsc::channel();
     let recorder = Recorder::start(
@@ -913,12 +942,13 @@ fn live_trials_survive_stop_cancel_and_a_crash() {
     let name = "live_trials_survive_stop_cancel_and_a_crash";
     let Some(root) = std::env::var_os("HYPE_TRIAL_FIXTURE").map(std::path::PathBuf::from) else {
         let temp = TempDir::new().unwrap();
+        std::os::unix::fs::symlink("/usr/bin/stdbuf", temp.path().join("stdbuf")).unwrap();
         executable(
             &temp.path().join("pw-record"),
             r#"#!/usr/bin/python3
 import os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
-while not (root / 'ready').exists():
+while not (root / 'ready').exists() or 'tap' in sys.argv:
     time.sleep(.01)
 seconds = 5.5 if 'piece' in sys.argv else 3
 os.write(1, b'\x00\x40' * int(16000 * seconds))
@@ -934,13 +964,19 @@ time.sleep(30)
             .unwrap();
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{error}");
+        assert!(error.contains("Trying speech inference again"), "{error}");
         return;
     };
     let script = format!(
         "{WORKER_SETUP}\n{}",
         r#"
 shared = pathlib.Path(os.environ['HYPE_TRIAL_FIXTURE'])
+if (shared / 'fail').exists():
+    (shared / 'fail').unlink()
+    sys.exit(1)
 event('started')
+while (shared / 'loading').exists():
+    time.sleep(.01)
 send({'ready': True})
 (shared / 'ready').write_text('yes')
 while (payload := read_pcm()) is not None:
@@ -999,18 +1035,71 @@ while (payload := read_pcm()) is not None:
     assert_eq!(committed.finish(&tail, decode).unwrap().0.text, "350");
     assert_eq!(event(&events), "350");
 
+    fs::write(root.join("crash"), "").unwrap();
+    fs::write(root.join("fail"), "").unwrap();
+    let recorder = start("trial", 3.5);
+    let (tail, committed, _) = recorder.stop_eager(|| {}).unwrap();
+    assert_eq!(committed.finish(&tail, decode).unwrap().0.text, "350");
+    let decoded = [(); 3].map(|()| event(&events));
+    assert_eq!(decoded, ["330", "started", "350"]);
+
     fs::write(&hold, "").unwrap();
     let recorder = start("piece", 7.5);
     release();
     let (tail, committed, _) = recorder.stop_eager(|| {}).unwrap();
     assert_eq!(committed.finish(&tail, decode).unwrap().0.text, "500 250");
     assert_eq!([event(&events), event(&events)], ["500", "250"]);
+
+    fs::write(&hold, "").unwrap();
+    let recorder = start("piece", 7.5);
+    assert_eq!(event(&events), "500");
+    recorder.cancel_eager();
+    drop(recorder);
+    release();
+    engine.ensure().unwrap();
+
+    fs::write(root.join("crash"), "").unwrap();
+    let recorder = start("piece", 7.5);
+    let (tail, committed, _) = recorder.stop_eager(|| {}).unwrap();
+    assert_eq!(committed.finish(&tail, decode).unwrap().0.text, "500 250");
+    let decoded = [(); 4].map(|()| event(&events));
+    assert_eq!(decoded, ["500", "started", "500", "250"]);
+
+    engine.stop();
+    engine.prepare();
+    fs::write(root.join("loading"), "").unwrap();
+    let recorder = start("piece", 7.5);
+    assert_eq!(event(&events), "started");
+    recorder.cancel_eager();
+    drop(recorder);
+    fs::remove_file(root.join("loading")).unwrap();
+    engine.ensure().unwrap();
+
+    engine.stop();
+    engine.prepare();
+    fs::write(root.join("fail"), "").unwrap();
+    let recorder = start("piece", 7.5);
+    let (tail, committed, _) = recorder.stop_eager(|| {}).unwrap();
+    assert_eq!(committed.finish(&tail, decode).unwrap().0.text, "500 250");
+    let decoded = [(); 3].map(|()| event(&events));
+    assert_eq!(decoded, ["started", "500", "250"]);
+
+    let (_temp, slow) = fake_engine("import time\ntime.sleep(20)");
+    let slow = Arc::new(slow);
+    let engine = slow.clone();
+    let recorder =
+        Recorder::start_eager("tap", false, |_, _| {}, || {}, engine, 5, None, |_| None).unwrap();
+    let began = Instant::now();
+    recorder.stop_eager(|| {}).unwrap();
+    assert!(began.elapsed() < Duration::from_secs(5));
+    slow.stop();
 }
 
 #[test]
 fn eager_capture_decodes_before_stop_and_preserves_all_pcm() {
     if std::env::var_os("HYPE_EAGER_FIXTURE").is_none() {
         let temp = TempDir::new().unwrap();
+        std::os::unix::fs::symlink("/usr/bin/stdbuf", temp.path().join("stdbuf")).unwrap();
         executable(
             &temp.path().join("pw-record"),
             r#"#!/usr/bin/python3

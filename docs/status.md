@@ -226,6 +226,43 @@ wait after stopping went from 0.38 to 0.43 s when stopping 0.3 s after the last 
 from 0.34 to 0.16 s at 0.7 s, and from 0.12 to 0.02 s at 1.2 s. In noise or with a very
 soft voice it is rarely used.
 
+Speech that ended in the last 80 ms step of the encoder often lost its last word or full
+stop, and some short clips came out empty. Such audio now gets 20 ms of silence at the end,
+except with the CTC model, which lost its final full stops that way. When a piece still has
+no text although a voice was heard, only the voice is decoded once more, between two bits
+of silence, and the text is kept only if the recognizer is sure of it. The CTC model gives
+no such score, so there the second text is always kept. A vocabulary word that is the whole
+text of a decode needs the same score, because the added silence turned "Thanks." and one
+noise recording into "Claude.".
+
+With this, missing words fell from 163 to 140 on 350 public clips, from 111 to 109 on 152
+longer clips, from 258 to 234 on 260 noisy clips and from 338 to 297 on 647 other public
+clips. They stayed at 99 on 72 very soft clips. Whisper errors fell from 366 to 349, from
+527 to 513 on the noisy clips and from 797 to 763 on the other clips, and stayed at 248 on
+the very soft ones. They rose from 309 to 310 on the longer clips. The 20 clips of silence
+or noise stayed empty. Of 320 recordings of rooms, streets and distant talk, one that was
+empty now gives a single wrong word and three no longer give a wrong phrase. A single
+vocabulary name cut out of a sentence is rarely recognized alone, and a little less often
+than before: 1 of 241 against 4 with silence around it, 12 against 38 without.
+
+`pw-record` held back up to 128 ms of sound, so stopping during the last word cut it off.
+Its output is now unbuffered. After a stop, recording goes on for up to 150 ms, but only
+while the last 100 ms still sound like speech. With 68 quiet public clips played in real
+time and stopped 0.1 s before the last word ended, errors fell from 51 to 25 and stopping
+took 72 ms longer. Stopped 0.3 s after the last word, it took no longer. With noise 10 dB
+below the voice, 2 of 24 such stops waited, 65 ms at most and 5 ms on average. In a
+simulation with office or meeting noise at that level, about one stop in five waited.
+
+A piece that fails because the recognizer stopped is decoded once more. Sound recorded
+before the microphone failed is kept, and the final message says that the recording ended
+early.
+
+Two causes of missing words remain. A last phrase 24 dB or more below the rest of the
+sentence is often lost: 51 of 190 words at 24 dB and 107 of 220 at 28 dB in made-up clips.
+With vocabulary boosting on, the beam search now and then returns nothing for a clear
+sentence. Turning boosting off for everyone does not lower errors on the main or very soft
+clips.
+
 The earlier CTC default is recorded below.
 
 Parakeet 110M CTC INT8 was the first-run default. On 1,400 matched public clips,
@@ -320,6 +357,11 @@ are no longer fixed: three fewer of the 178. On the reviewer's own sentences the
 guards left 156 of 170 mistakes fully corrected, against 157 before, and changed
 none of 520 correct sentences, 1 of 237 tricky ones, and none of 60 cut-off pieces,
 against 1, 11 and 17 before.
+
+A later review stopped “we have merge conflicts” from becoming “merged conflicts”,
+“merge ready” from becoming “merging ready”, and the filler “you know” from becoming
+“you no”. Only named pairs are left alone, so “I have update docs” and “there is
+know reason” are still fixed. On 546 sentences with noun pairs, 56 fewer were changed.
 
 Known wrong edits: “Your going first is fine” becomes “You’re going first is
 fine”, and lowercase names that end in “s” can count as plurals, as in “I think

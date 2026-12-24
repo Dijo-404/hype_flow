@@ -1,7 +1,7 @@
 # Reuse and provenance
 
-Hype Flow uses sherpa-onnx with NVIDIA Parakeet 110M CTC English INT8. The native
-GTK desktop also supports the 110M transducer export and Parakeet Unified.
+Hype Flow uses sherpa-onnx with NVIDIA Parakeet Unified English 0.6B INT8. The native
+GTK desktop also supports the 110M CTC and transducer exports.
 
 ## OpenWhispr reference
 
@@ -41,7 +41,7 @@ On CPUs with AVX-VNNI or AVX-512 VNNI, setup rebuilds the encoder from the verif
 - The 120 layer normalizations use `InstanceNormalization`, `Mul` and `Add`, because ONNX Runtime 1.28.2 has no vector code for `LayerNormalization` on x86. Unlike the edits above, this changes the output slightly: by about 0.004 on average and at most 0.26, on values up to about 3, over 12 clips of 13 to 15 s.
 - The 24 depthwise and 5 subsampling convolutions use the original float32 weights. Upstream makes the same change for [Parakeet TDT v3](https://github.com/k2-fsa/sherpa-onnx/pull/4510) and [Ultra](https://github.com/k2-fsa/sherpa-onnx/pull/4179). The recipe embeds these weights from the [float export](https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-non-streaming) at revision `e69c9fb5322532e9995b116b6f1e4b34ab0c4b13`. They remain under the [NVIDIA Open Model License](licenses/nvidia-open-model.txt). Ship that file and [NOTICE](../NOTICE) with any copy of the recipe or the `hype-flow` binary.
 - Tensor shapes are constants or come from one frame count, and the main tensors name their dimensions. The output stays bit-identical, and the encoder loads in less than half the time, because ONNX Runtime no longer compares every buffer with every other one.
-- Weights and the positional table stay in `encoder.weights`, which ONNX Runtime maps from disk. Setup also writes `setup-session.cfg` in the model folder to turn off the memory arena and to stop idle threads from spinning, which cut recognizer CPU time by about three quarters in tests. The app uses it while `provider = "cpu"`; a `provider = "cpu:<file>"` setting takes priority.
+- Weights and the positional table stay in `encoder.weights`, which ONNX Runtime maps from disk. Setup also writes `setup-session.cfg` in the model folder to turn off the memory arena and to let waiting threads spin for at most 100 µs. In tests this cut recognizer CPU time by 20–25% without adding delay; no spinning at all cut it by about 45% but was 4–9% slower. The app uses it while `provider = "cpu"`; a `provider = "cpu:<file>"` setting takes priority.
 
 Setup upgrades a published encoder, or the 654,756,023-byte signed INT8 encoder of earlier builds, without a download. When the weights are already current and only the graph is older, it replaces just `encoder.int8.onnx`, after checking both files. The 4-bit encoder of earlier builds has lost the INT8 weights, so replacing it downloads the 501 MB archive again. Setup checks free disk space first, replaces the model only after the checksum passes, then deletes the old encoder. If the download fails, the old model files are kept, but this version does not dictate until setup succeeds, because it needs the new speech worker.
 
@@ -55,7 +55,7 @@ Upstream: [sherpa-onnx v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/t
 
 - Archive: `sherpa-onnx-v1.13.8-linux-x64-shared-no-tts.tar.bz2`.
 - SHA-256: `d0f96c8b65c6cd0974fada22737e337de81bc8cd2abbec2e39caf358b1eec5fc`.
-- Only native libraries and the C header are installed; the bundled command-line programs are not copied.
+- Only the two native libraries are installed; the C header and the bundled command-line programs are not copied.
 - The Rust worker uses checked-in dynamic API bindings generated from the pinned C header. First-use setup stages the shipped worker; it does not compile C. No Python model framework, Torch, CUDA toolkit, or WebSocket dependency is needed.
 
 Sherpa-onnx's Apache 2.0 license: [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt). ONNX Runtime's MIT notice is retained at [licenses/onnxruntime.txt](licenses/onnxruntime.txt), from its [upstream license](https://github.com/microsoft/onnxruntime/blob/main/LICENSE).
@@ -74,7 +74,7 @@ The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onn
 
 **Fix small grammar mistakes** uses [proofbird/gector-bert-en](https://huggingface.co/proofbird/gector-bert-en) 2.5.0 at revision `354551555cd94befefccfabe3f77abc3a7641ca6`, an edit tagger under the Apache License 2.0.
 
-- After the setting is turned on, setup downloads the float `model.onnx` (433,118,060 bytes, SHA-256 `fe80ee10aa344b9aa3ffd8a11e1c8b7bc5fefca79df0e03d1599629b7cb47af3`), its vocabulary, labels, verb table and NOTICE. `src/setup.rs` pins every checksum.
+- The setting is on by default. Setup downloads the float `model.onnx` (433,118,060 bytes, SHA-256 `fe80ee10aa344b9aa3ffd8a11e1c8b7bc5fefca79df0e03d1599629b7cb47af3`), its vocabulary, labels, verb table and NOTICE. `src/setup.rs` pins every checksum.
 - Setup turns the float file into `model.int8.onnx` (109,064,963 bytes, SHA-256 `0a3bf00159dc25254221eda9b3eae22046be822a3cc8ada2ecef04e8e8c69e01`) with `assets/grammar.recipe.bz2`, then deletes it and the earlier og-gector-bert-en model. `tools/rebuild-grammar.py` writes the recipe.
 - The speech worker runs the model through the bundled ONNX Runtime C API. `worker/src/grammar.rs` declares only the API entries it calls, with offsets taken from `onnxruntime_c_api.h` 1.28.2.
 - `RULES` in `src/grammar.rs` is the fixed list of allowed edits, each with its confidence limit and guards.
@@ -170,7 +170,7 @@ model](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m), licensed under
 Sherpa-onnx exports the CTC and transducer branches to ONNX and quantizes
 them to INT8. The same attribution applies to both exports.
 
-The default CTC profile uses the [official sherpa-onnx CTC archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2).
+The CTC profile uses the [official sherpa-onnx CTC archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2).
 The 104,337,827-byte download has SHA-256
 `17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b`,
 verified against the upstream release asset digest. The installed model and

@@ -91,7 +91,7 @@ def main():
             (model / name).write_bytes(b"0")
         for name in ("silero_vad.onnx", "gtcrn_simple.onnx"):
             (model.parent / name).write_bytes(b"0")
-        (backend / "recognizer.version").write_text("13\n")
+        (backend / "recognizer.version").write_text("14\n")
         worker_log = Path(os.environ["XDG_RUNTIME_DIR"]) / "hype-flow/backend.log"
         worker_marker = f"fake worker started in {root}"
 
@@ -135,10 +135,11 @@ while True:
 import os, sys, time
 with open(os.environ["HYPE_TEST_PID_FILE"], "a") as log:
     log.write(str(os.getpid()) + "\n")
-while True:
+while not os.path.exists(os.environ["HYPE_TEST_DEAD_MICROPHONE"]):
     sys.stdout.buffer.write(bytes([1, 0]) * 800)
     sys.stdout.buffer.flush()
     time.sleep(1 if os.path.exists(os.environ["HYPE_TEST_SHORT_CAPTURE"]) else 0.05)
+sys.exit("device disappeared")
 """,
         )
         write_executable(fake / "pw-dump", "#!/bin/sh\nprintf '[]'\n")
@@ -173,6 +174,8 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
         short_capture = root / "short-capture"
         env["HYPE_TEST_SHORT_CAPTURE"] = str(short_capture)
         env["HYPE_TEST_WORKER_STARTED"] = worker_marker
+        dead_microphone = root / "dead-microphone"
+        env["HYPE_TEST_DEAD_MICROPHONE"] = str(dead_microphone)
         log = (root / "app.log").open("wb")
         app = subprocess.Popen(
             [executable, "--background"],
@@ -231,9 +234,7 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
             bindings = niri_config.with_name("hype-flow.kdl").read_text()
             assert "Alt+Space" in bindings and "Mod+Ctrl+Space" not in bindings
             assert "Mod+Ctrl+Escape" in bindings
-            subprocess.run(
-                ["wl-copy", "--sensitive"], input=b"previous clipboard", check=True
-            )
+            subprocess.run(["wl-copy"], input=b"previous clipboard", check=True)
             group.activate_action("toggle", None)
             wait(lambda: phase("recording"), "microphone ready")
             assert focused()["id"] == target["id"], "Overlay stole focus"
@@ -316,11 +317,21 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
                 ),
                 "original recovery",
             )
+            worker = worker_log.stat().st_ino
+            group.activate_action("toggle", None)
+            wait(lambda: phase("recording"), "recording before the microphone fails")
+            dead_microphone.touch()
+            wait(lambda: phase("error"), "failed microphone")
+            assert "Could not use the microphone" in state()[1], state()
+            dead_microphone.unlink()
             group.activate_action("toggle", None)
             wait(lambda: phase("recording"), "second recording")
             wait(lambda: state()[3] >= 0.35, "minimum recording duration before decode")
             group.activate_action("toggle", None)
             wait(lambda: phase("transcribing"), "second decode")
+            assert worker_log.stat().st_ino == worker, (
+                "Failed microphone restarted the speech worker"
+            )
             group.activate_action("cancel", None)
             wait(lambda: phase("idle"), "cancelled decode")
             until = time.monotonic() + 0.8

@@ -114,6 +114,7 @@ fn services_use_isolated_environment() {
         ])
         .env("HYPE_FLOW_TEST_SERVICES", root.path())
         .env("HOME", root.path())
+        .env_remove("XDG_DATA_HOME")
         .env("XDG_CONFIG_HOME", root.path().join("config"))
         .env("NIRI_CONFIG", root.path().join("config/niri/config.kdl"))
         .env("NIRI_SOCKET", root.path().join("niri.sock"))
@@ -131,7 +132,35 @@ fn services_use_isolated_environment() {
     );
 }
 
+fn check_ready_install_gets_the_session_file() {
+    let values = Config::default();
+    let model = Path::new(&values.model);
+    let server = Path::new(&values.server);
+    fs::create_dir_all(model).unwrap();
+    fs::create_dir_all(server.parent().unwrap()).unwrap();
+    for name in setup::MODEL_FILES.iter().copied().chain(["bpe.vocab"]) {
+        fs::write(model.join(name), b"0").unwrap();
+    }
+    for name in ["silero_vad.onnx", "gtcrn_simple.onnx"] {
+        fs::write(model.with_file_name(name), b"0").unwrap();
+    }
+    executable(server, "exit 0");
+    let version = server.with_file_name("recognizer.version");
+    fs::write(version, setup::NATIVE_VERSION).unwrap();
+    assert!(setup::assets_ready(&values));
+    setup::ensure_installed(&values).unwrap();
+    let session = fs::read_to_string(model.join("setup-session.cfg")).unwrap();
+    assert!(session.contains("spin_duration_us=100"));
+
+    let mut saved = values.clone();
+    saved.fix_grammar = false;
+    saved.save().unwrap();
+    assert!(!setup::install_grammar(&values, |message| panic!("{message}")).unwrap());
+    fs::remove_dir_all(hype_flow::config::config_dir()).unwrap();
+}
+
 fn exercise_services(root: &Path) {
+    check_ready_install_gets_the_session_file();
     let bin = root.join("bin");
     executable(
         &bin.join("niri"),
@@ -162,19 +191,20 @@ fn exercise_services(root: &Path) {
         --list-types)
             if [ -f "$HOME/unreadable" ]; then echo 'clipboard owner hung' >&2; exit 1; fi
             if [ -f "$HOME/secret" ]; then echo x-kde-passwordManagerHint; fi
+            if [ -f "$HOME/files" ]; then echo x-special/gnome-copied-files; fi
+            if [ -f "$HOME/picture" ]; then printf 'text/html\nimage/png\n'; exit; fi
             printf 'image/png\ntext/plain;charset=utf-8\n' ;;
-        '--no-newline --type text'|'--no-newline --type text/plain;charset=utf-8') cat "$selection_file" ;;
+        '--no-newline --type text'|'--no-newline --type text/plain;charset=utf-8'|'--no-newline --type x-special/gnome-copied-files'|'--no-newline --type image/png') cat "$selection_file" ;;
         *) exit 2 ;;
         esac"#,
     );
     executable(
         &bin.join("wl-copy"),
         r#"[ "$CLIPBOARD_STATE" = sensitive ] || exit 1
-        sensitive=0
-        if [ "$1" = --sensitive ]; then sensitive=1; shift; fi
         selection_file="$HOME/clipboard"
         if [ "$1" = --primary ]; then selection_file="$HOME/primary"; shift; fi
-        if [ "$1" != --clear ]; then [ "$sensitive" = 1 ] || exit 4; fi
+        printf '%s\n' "$*" > "$HOME/copied-as"
+        if [ "$1" = --sensitive ]; then shift; fi
         case "$*" in
         --clear) rm -f "$selection_file" ;;
         '--type text/plain;charset=utf-8')
@@ -183,7 +213,7 @@ fn exercise_services(root: &Path) {
             if [ -f "$HOME/held-stderr" ]; then
                 (while [ -f "$HOME/held-stderr" ]; do sleep 0.02; done) </dev/null >/dev/null &
             fi ;;
-        '--type text/plain;charset=utf-8 --primary') cat > "$HOME/primary" ;;
+        '--type x-special/gnome-copied-files'|'--type image/png') cat > "$selection_file" ;;
         *) exit 2 ;;
         esac"#,
     );
@@ -261,6 +291,7 @@ fn exercise_services(root: &Path) {
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "unsaved");
     fs::write(&clipboard, "previous").unwrap();
 
+    let copied_as = || fs::read_to_string(root.join("copied-as")).unwrap();
     let read_back = |text: &str| {
         fs::write(&clipboard, text).unwrap();
         let mut copied = None;
@@ -276,14 +307,31 @@ fn exercise_services(root: &Path) {
             || false,
         )
         .unwrap();
+        assert!(copied_as().starts_with("--sensitive "));
         output::finish_pending();
         copied
     };
     assert_eq!(read_back("corrected text").unwrap(), "corrected text");
+    assert_eq!(copied_as(), "--type text/plain;charset=utf-8\n");
     assert_eq!(read_back(&"long ".repeat(5000)), None);
     fs::write(root.join("secret"), []).unwrap();
     assert_eq!(read_back("hunter2"), None);
+    assert!(!clipboard.exists());
+    output::copy_text("only copied", false).unwrap();
+    for _ in 0..2 {
+        assert_eq!(read_back("only copied"), None);
+        assert_eq!(fs::read_to_string(&clipboard).unwrap(), "only copied");
+        assert!(copied_as().starts_with("--sensitive "));
+    }
     fs::remove_file(root.join("secret")).unwrap();
+    fs::write(root.join("files"), []).unwrap();
+    assert_eq!(read_back("copy\nfile:///home/me/a.txt"), None);
+    assert_eq!(copied_as(), "--type x-special/gnome-copied-files\n");
+    fs::remove_file(root.join("files")).unwrap();
+    fs::write(root.join("picture"), []).unwrap();
+    assert_eq!(read_back("picture"), None);
+    assert_eq!(copied_as(), "--type image/png\n");
+    fs::remove_file(root.join("picture")).unwrap();
     fs::write(&clipboard, "previous").unwrap();
 
     let code = json!({"id": 1, "app_id": "com.microsoft.VSCode"});
@@ -381,6 +429,7 @@ fn exercise_services(root: &Path) {
         r#"printf '%s\n' "$*" >> "$HOME/typing""#,
     );
     fs::remove_file(&typing).unwrap();
+    fs::write(&clipboard, "previous").unwrap();
     let began = Instant::now();
     assert!(
         output::deliver(
@@ -397,6 +446,8 @@ fn exercise_services(root: &Path) {
         !typing.exists(),
         "Shutdown during delivery must not type keys"
     );
+    output::finish_pending();
+    assert_eq!(fs::read_to_string(&clipboard).unwrap(), "previous");
 
     executable(
         &bin.join("wtype"),
@@ -435,7 +486,7 @@ fn exercise_services(root: &Path) {
             .ends_with("-M ctrl -M shift -P v -p v -m shift -m ctrl\n")
     );
     fs::write(&clipboard, "copied separately").unwrap();
-    thread::sleep(Duration::from_millis(1100));
+    output::finish_pending();
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "copied separately");
 
     fs::remove_file(&typing).unwrap();
@@ -491,11 +542,13 @@ fn exercise_services(root: &Path) {
         hook::run_hook("cleaned", || false),
         ("cleaned".into(), None)
     );
-    executable(&path, "tr a-z A-Z");
+    executable(&path, "sleep 5 > /dev/null & tr a-z A-Z");
+    let start = Instant::now();
     assert_eq!(
         hook::run_hook("cleaned", || false),
         ("CLEANED".into(), None)
     );
+    assert!(start.elapsed() < Duration::from_secs(4));
     executable(
         &path,
         "echo 'transcript stderr should stay private' >&2; exit 3",

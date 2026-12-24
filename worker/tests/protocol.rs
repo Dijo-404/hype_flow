@@ -222,8 +222,9 @@ fn readiness_and_results_flush_before_eof_and_pcm_is_signed_little_endian() {
 #[test]
 fn boosted_denoised_audio_is_windowed_and_overlapping_padding_is_deduplicated() {
     let stage = staged_worker();
+    fs::write(stage.path().join("words"), "Claude").unwrap();
     let mut command = worker(&stage);
-    command.args([
+    command.current_dir(&stage).args([
         "model",
         "2",
         "--hotwords",
@@ -244,7 +245,7 @@ fn boosted_denoised_audio_is_windowed_and_overlapping_padding_is_deduplicated() 
     assert_eq!(frame(&mut stdout), READY);
     assert_eq!(
         frame(&mut stdout),
-        b"{\"count\":14100,\"first\":0.04272461,\"last\":0.25785828}"
+        b"{\"count\":14420,\"first\":0.04272461,\"last\":0.0}"
     );
     assert!(stdout.is_empty());
     assert_released(
@@ -260,6 +261,23 @@ fn boosted_denoised_audio_is_windowed_and_overlapping_padding_is_deduplicated() 
             "recognizer",
         ],
     );
+}
+
+#[test]
+fn a_short_gap_keeps_its_length() {
+    let stage = staged_worker();
+    let mut command = worker(&stage);
+    command
+        .env("FAKE_SHERPA_MODE", "short-gap")
+        .args(["model", "2", "--vad", "vad"]);
+    let output = run(
+        command,
+        &pcm(&(0..20_000).map(|value| value / 2).collect::<Vec<_>>()),
+    );
+    let mut stdout = output.stdout.as_slice();
+    assert_eq!(frame(&mut stdout), READY);
+    let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
+    assert_eq!(result["count"], 19_520);
 }
 
 #[test]
@@ -336,7 +354,7 @@ fn long_vad_output_is_split_with_chunk_times_in_source_audio() {
     let mut stdout = output.stdout.as_slice();
     assert_eq!(frame(&mut stdout), READY);
     let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
-    assert_eq!(result["text"], "58400 51200");
+    assert_eq!(result["text"], "58400 51520");
     let chunks = result["chunks"].as_array().unwrap();
     assert_eq!(chunks.len(), 2);
     let close = |value: &serde_json::Value, expected: f64| {
@@ -468,10 +486,11 @@ fn audible_empty_vad_can_retry_once_but_default_still_rejects_it() {
 
 #[test]
 fn quiet_audio_uses_the_sensitive_detector() {
-    for (level, gain, threshold) in [
-        (100, true, "0.15"),
-        (30_000, true, "0.3"),
-        (100, false, "0.3"),
+    for (level, samples, gain, threshold) in [
+        (100, 32_000, true, "0.15"),
+        (100, 31_999, true, "0.3"),
+        (30_000, 512, true, "0.3"),
+        (100, 512, false, "0.3"),
     ] {
         let stage = staged_worker();
         let mut command = worker(&stage);
@@ -481,7 +500,7 @@ fn quiet_audio_uses_the_sensitive_detector() {
         if gain {
             command.arg("--normalize-gain");
         }
-        let output = run(command, &pcm(&[level; 512]));
+        let output = run(command, &pcm(&vec![level; samples]));
         let diagnostics = String::from_utf8_lossy(&output.stderr);
         assert!(
             diagnostics.contains(&format!("threshold {threshold}\n")),
@@ -507,12 +526,17 @@ fn low_memory_model_can_select_eighty_feature_bins() {
 }
 
 #[test]
-fn audible_empty_recognition_retries_once_only_when_vad_trimmed_audio() {
-    for (vad, retry) in [(true, false), (true, true), (false, true)] {
+fn audible_empty_recognition_retries_the_voice_once_and_needs_sure_words() {
+    for (mode, vad, retry) in [
+        ("empty-first", true, false),
+        ("empty-first", true, true),
+        ("empty-first", false, true),
+        ("empty-unsure", true, true),
+    ] {
         let stage = staged_worker();
         let mut command = worker(&stage);
         command
-            .env("FAKE_SHERPA_MODE", "empty-first")
+            .env("FAKE_SHERPA_MODE", mode)
             .args(["model", "2", "--denoise", "denoise"]);
         if vad {
             command.args(["--vad", "vad"]);
@@ -521,27 +545,17 @@ fn audible_empty_recognition_retries_once_only_when_vad_trimmed_audio() {
             command.arg("--soft-speech-retry");
         }
         let output = run(command, &pcm(&(0..20_000).collect::<Vec<_>>()));
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{error}");
         let mut stdout = output.stdout.as_slice();
         assert_eq!(frame(&mut stdout), READY);
-        let result = frame(&mut stdout);
+        let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
         let retried = vad && retry;
+        let recovered = retried && mode == "empty-first";
+        assert_eq!(result["text"], if recovered { "recovered" } else { "" });
+        assert_eq!(result["timestamps"][0] == 0.775, recovered, "{result}");
         assert_eq!(
-            result,
-            if retried {
-                &b"{\"text\":\"recovered\"}"[..]
-            } else {
-                &b"{\"text\":\"\"}"[..]
-            }
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr)
-                .matches("drop stream")
-                .count(),
+            error.matches("drop stream").count(),
             if retried { 2 } else { 1 }
         );
     }
@@ -596,4 +610,41 @@ fn a_piece_reports_the_stop_missing_before_it() {
     let diagnostics = String::from_utf8_lossy(&output.stderr);
     assert_eq!(diagnostics.matches("drop text").count(), 5);
     assert_eq!(diagnostics.matches("drop punctuation").count(), 1);
+}
+
+#[test]
+fn an_unsure_vocabulary_word_alone_is_dropped() {
+    for (word, expected) in [("Claude", ""), ("Vercel", "Claude.")] {
+        let stage = staged_worker();
+        fs::write(stage.path().join("words"), word).unwrap();
+        let mut command = worker(&stage);
+        command
+            .current_dir(&stage)
+            .env("FAKE_SHERPA_MODE", "guess")
+            .args(["model", "2", "--hotwords", "words", "1.5"]);
+        let output = run(command, &pcm(&[1000; 16_000]));
+        let mut stdout = output.stdout.as_slice();
+        assert_eq!(frame(&mut stdout), READY);
+        let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
+        assert_eq!(result["text"], expected);
+    }
+}
+
+#[test]
+fn audio_that_fills_the_last_encoder_step_gets_two_more_frames() {
+    for (samples, decoded) in [
+        (1_039, 1_039),
+        (1_040, 1_360),
+        (1_359, 1_679),
+        (1_360, 1_360),
+    ] {
+        let stage = staged_worker();
+        let mut command = worker(&stage);
+        command.args(["model", "2"]);
+        let output = run(command, &pcm(&vec![1000; samples]));
+        let mut stdout = output.stdout.as_slice();
+        assert_eq!(frame(&mut stdout), READY);
+        let result: serde_json::Value = serde_json::from_slice(&frame(&mut stdout)).unwrap();
+        assert_eq!(result["count"], decoded);
+    }
 }

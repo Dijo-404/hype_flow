@@ -437,7 +437,9 @@ fn near_misses(
             let candidate = word_keys[index..end].concat();
             let exact = keys.iter().any(|key| key.key == candidate);
             let ordinary_phrase = size > 1
-                && word_keys[index..end].iter().all(|word| word.len() > 1)
+                && word_keys[index..end]
+                    .iter()
+                    .all(|word| word.len() > 1 || matches!(word.as_str(), "a" | "i"))
                 && word_keys[index..end]
                     .iter()
                     .any(|word| COMMON_WORDS.contains(word.as_str()));

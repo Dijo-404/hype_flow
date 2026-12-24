@@ -9,6 +9,10 @@ const CURRENCY: &[&str] = &[
     "percent",
 ];
 
+const YEAR_BEFORE: &[&str] = &[
+    "in", "by", "since", "before", "after", "until", "during", "early", "late",
+];
+
 const UNITS: &[&str] = &[
     "second",
     "seconds",
@@ -313,10 +317,8 @@ fn digits(sentence: &str) -> String {
         let start = i;
         i += 1;
         while i < words.len() {
-            let joined = open(i - 1)
-                || tens(i - 1) && small_value(at(i)).is_some_and(|v| (1..10).contains(&v));
             let and = at(i) == "and" && SCALES.contains(&at(i - 1)) && is_number(i + 1) && open(i);
-            if !joined || !is_number(i) && !and {
+            if !open(i - 1) || !is_number(i) && !and {
                 break;
             }
             i += 1;
@@ -350,7 +352,9 @@ fn digits(sentence: &str) -> String {
         }
         let said = parts(run).filter(|_| !unit(i));
         let year = || {
-            let p = said.as_ref().filter(|p| p.len() == 2)?;
+            let amount = matches!(before(start, 1), "cost" | "costs" | "paid" | "pay")
+                || at(i) == "people" && open(i - 1) && !YEAR_BEFORE.contains(&before(start, 1));
+            let p = said.as_ref().filter(|p| p.len() == 2 && !amount)?;
             ((13..=21).contains(&p[0]) && p[1] >= 10).then(|| vec![(run.len(), p[0] * 100 + p[1])])
         };
         let meridiem = open(i - 1)
@@ -388,6 +392,11 @@ fn digits(sentence: &str) -> String {
                 strong: value >= 10 || meridiem,
             };
             from = end;
+            if at(end) == "oh" && is_number(end + 1)
+                || before(count.start, 1) == "oh" && number_words().contains(before(count.start, 2))
+            {
+                continue;
+            }
             if open(end - 1) && NOUNS_AFTER_NUMBER.contains(&at(end)) {
                 continue;
             }
@@ -397,7 +406,15 @@ fn digits(sentence: &str) -> String {
                     continue;
                 }
                 count.strong = end - count.start > 1;
-                count.start -= 1;
+                let plural = format!("{}s", at(end));
+                let describes = open(end - 1)
+                    && [UNITS, CURRENCY]
+                        .iter()
+                        .any(|words| words.contains(&plural.as_str()))
+                    && open(end)
+                    && !crate::restarts::function_word(at(end + 1))
+                    && !matches!(at(end + 1), "" | "a" | "each" | "is" | "now" | "per");
+                count.start -= usize::from(!describes);
             }
             if open(end - 1) && tens(end - 1) {
                 if at(end) == "second" {
@@ -436,6 +453,24 @@ fn digits(sentence: &str) -> String {
             last += 1;
         }
         let group = &counts[first..=last];
+        let shares_scale = group.windows(2).any(|pair| {
+            let mut scales = bare[pair[1].start..pair[1].end].iter().rev();
+            let scale = scales.find(|word| !matches!(word.as_str(), "million" | "billion"));
+            let size = match scale.map(String::as_str) {
+                Some("hundred") => 100.0,
+                Some("thousand") => 1_000.0,
+                _ => return false,
+            };
+            let [low, high] = [0, 1].map(|side| {
+                let number = pair[side].text.split(' ').next();
+                number.and_then(|number| number.parse().ok()).unwrap_or(0.0)
+            });
+            (1.0..high / size).contains(&low)
+        });
+        if shares_scale {
+            first = last + 1;
+            continue;
+        }
         let end = counts[last].end;
         let prose = group.len() == 1
             && matches!(group[0].text.as_str(), "0" | "1")
@@ -647,6 +682,15 @@ mod tests {
             "It was twenty twenty dollars.",
             "it was fifteen twenty minutes",
             "a fifty fifty chance at ten thirty",
+            "It takes two to three hundred milliseconds.",
+            "between fifty and sixty thousand dollars",
+            "between two and three hundred thousand people",
+            "two, three or four hundred people",
+            "from one hundred to two hundred thousand dollars",
+            "It costs nineteen ninety nine a month.",
+            "There were around twenty thirty people.",
+            "lands at seven oh five p.m.",
+            "It happened in nineteen oh five.",
         ] {
             assert_eq!(apply(s), s, "must not merge: {s}");
         }
@@ -677,6 +721,26 @@ mod tests {
             ("pi is three point one four", "pi is 3.14"),
             ("call five five five zero one two three", "call 5550123"),
             ("eleven fifty nine p m", "11:59 p.m."),
+            ("Of the twenty, five failed.", "Of the 20, 5 failed."),
+            ("ten to two hundred files", "10 to 200 files"),
+            ("zero to one hundred", "0 to 100"),
+            ("one to two million users", "1 to 2 million users"),
+            ("In twenty twenty five people left.", "In 2025 people left."),
+            (
+                "In March twenty twenty five, people left.",
+                "In March 2025, people left.",
+            ),
+            (
+                "Since twenty twenty people left.",
+                "Since 2020 people left.",
+            ),
+            ("Oh, twenty minutes is fine.", "Oh, 20 minutes is fine."),
+            ("a thousand dollar laptop", "a $1000 laptop"),
+            ("a hundred day guarantee", "a 100 day guarantee"),
+            ("It cost me a hundred dollar.", "It cost me $100."),
+            ("It cost a hundred dollar", "It cost $100"),
+            ("a hundred dollar for the shoes", "$100 for the shoes"),
+            ("a hundred euro a month", "100 euro a month"),
         ] {
             assert_eq!(apply(s), expected);
         }

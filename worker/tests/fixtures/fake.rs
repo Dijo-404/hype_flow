@@ -131,20 +131,25 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
         assert_eq!(samples.len(), 19_200);
         assert_eq!(samples[12_000 - 800], 12_000.0 / 65536.0);
         "{\"text\":\"paused\",\"timestamps\":[0.7]}".to_owned()
-    } else if mode("empty-first") {
+    } else if mode("empty-first") || mode("empty-unsure") {
         if RESULTS.fetch_add(1, Relaxed) == 0 {
             "{\"text\":\"\"}".to_owned()
         } else {
-            assert_eq!(samples.len(), 20_000);
-            "{\"text\":\"recovered\"}".to_owned()
+            assert_eq!(samples.len(), 14_900);
+            assert_eq!((samples[3_999], samples[10_900]), (0.0, 0.0));
+            assert_eq!(samples[4_000], 8_400.0 / 65536.0);
+            let score = if mode("empty-first") { -0.1 } else { -0.9 };
+            format!("{{\"text\":\"recovered\",\"timestamps\":[0.5],\"ys_log_probs\":[{score}]}}")
         }
     } else if mode("joins") {
         format!("{{\"text\":\"{}\"}}", JOINS[RESULTS.fetch_add(1, Relaxed)])
+    } else if mode("guess") {
+        "{\"text\":\"Claude.\",\"ys_log_probs\":[-0.6]}".to_owned()
     } else if mode("multi-piece") {
         format!("{{\"text\":\"{}\",\"timestamps\":[0.5]}}", samples.len())
     } else if mode("oversize-result") {
         "x".repeat(1_048_577)
-    } else if samples.len() > 3 {
+    } else if samples.len() > 323 {
         format!(
             "{{\"count\":{},\"first\":{:?},\"last\":{:?}}}",
             samples.len(),
@@ -152,7 +157,7 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
             samples[samples.len() - 1]
         )
     } else {
-        format!("{{\"samples\":{samples:?}}}")
+        format!("{{\"samples\":{:?}}}", &samples[..samples.len().min(3)])
     };
     Box::into_raw(Box::new(SherpaOnnxOfflineRecognizerResult {
         json: CString::new(json).unwrap().into_raw(),
@@ -240,6 +245,8 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorFront(
     let first = SEGMENTS.load(Relaxed) == 2;
     let (start, n) = if mode("ctc-pause") {
         if first { (8_000, 500) } else { (19_800, 100) }
+    } else if mode("short-gap") {
+        if first { (8_000, 500) } else { (19_380, 100) }
     } else if mode("multi-piece") {
         if first { (16_000, 47_200) } else { (80_000, 40_000) }
     } else if first {
