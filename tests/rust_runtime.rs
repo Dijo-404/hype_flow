@@ -947,7 +947,7 @@ fn live_trials_survive_stop_cancel_and_a_crash() {
             r#"#!/usr/bin/python3
 import os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
-while not (root / 'ready').exists() or 'tap' in sys.argv:
+while root.exists() and ('tap' in sys.argv or not (root / 'ready').exists()):
     time.sleep(.01)
 seconds = 5.5 if 'piece' in sys.argv else 3
 os.write(1, b'\x00\x40' * int(16000 * seconds))
