@@ -483,6 +483,56 @@ Public references spell stutters out, so the measured strict errors rose from 1,
 to 1,874 in 17,670 words, 11 of them from these removals. Against references with
 their own stutters removed, Whisper errors on all changed clips fell from 67 to 62.
 
+## Names heard as other words
+
+No rule names a word. A name is fixed only from what the user corrected and copied, or
+from the vocabulary list.
+
+- One correction now starts the replacement; it took three. The sound matching used for the
+  vocabulary also finds other misheard forms, only where the text has a word that is not in
+  the built-in lists.
+- A misheard phrase of everyday words is replaced only where a name fits. Short lists of
+  English function words decide this. After “what’s up” was corrected to a name once, “Tell
+  me what’s up” and “That is what’s up” stay, and “on what’s up” changes.
+- A name is also learned when the word beside it was corrected in the same copy.
+- Learned names are no longer given to the recognizer. Ten extra names at the default score
+  changed 50 of 833 general clips and raised simple word errors from 1,736 to 1,767.
+- A vocabulary word that the recognizer writes several times in a row is written once. The
+  whole text is dropped as an echo only when it holds nothing but that word.
+
+The names below were spoken by a synthetic American English voice in clean audio. The first
+two rows teach one or two corrections and count the name in the same speaker's other
+sentences. “Before” after two corrections includes the recognizer hint that was removed.
+The first four rows replay recognizer text through the learning and cleanup code. In the
+last two, “before” is the installed version, and the lost name came from a different
+recognizer text.
+
+| Held-out names                                    | Before | After |
+| ------------------------------------------------- | ------ | ----- |
+| Right after one correction, of 192                | 92.0   | 122.9 |
+| Right after two corrections, of 111               | 65.9   | 72.0  |
+| Ordinary clips changed, all names taught, of 136  | 0      | 0     |
+| Written sentences changed, all taught, of 12,000  | 0      | 1     |
+| Right with the name in the vocabulary, of 306     | 267    | 266   |
+| Doubled with the name in the vocabulary, of 442   | 8      | 0     |
+
+On the 834 general clips Whisper errors were 1,432 and 1,431 in two runs, against 1,432
+and 1,431 for the installed version. The texts differed only where the recognizer itself
+gave another text. The 20 clips of silence or noise stayed empty. The worker is unchanged.
+With 341 corrections taught, cleanup takes 0.5 to 0.7 ms of processor time per dictation, up
+from 0.4 ms. Memory and delay of the whole app were not measured; a text-only test program
+peaked at 16 MiB, up from 12.
+
+Not solved: a name heard as one everyday word or as a very different word, a name that is
+also an everyday word, and “What’s up?” against a similar name in the vocabulary, which
+turned into the name in 5 or 6 of 120 clips, as before. “An update on what’s up with the
+build” is changed wrongly after such a correction.
+
+Two other methods were measured and left out. Reading the audio a second time with a boost
+for the names that sound close lost 15 of 267 held-out vocabulary names. Used only for
+learned names, it wrote the name into 18 to 20 of 136 ordinary tuning clips. Choosing by
+sentence context turned 40 of 120 “what’s up” clips into a name.
+
 ## Missing small words
 
 Nothing was changed. A small word missing from otherwise correct text occurs about

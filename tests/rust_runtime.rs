@@ -1,7 +1,6 @@
 use hype_flow::audio::{Recorder, transcribe_eager};
 use hype_flow::backend::{Engine, MAX_SECONDS, RATE, Transcription, read_wav, wav_bytes};
 use hype_flow::config::Config;
-use hype_flow::learned::Learned;
 use hype_flow::process::run_command;
 use hype_flow::setup::MODEL_FILES;
 use std::fs;
@@ -372,14 +371,7 @@ read_pcm()
     ] {
         fs::write(temp.path().join(file), "fixture").unwrap();
     }
-    let words = temp.path().join("learned.json");
-    fs::write(
-        &words,
-        r#"[{"word":"Grafana","votes":2,"last_day":1,"blocked":false,"heard":{}}]"#,
-    )
-    .unwrap();
-    let learned = Arc::new(Learned::load(words));
-    let engine = Engine::new(config, temp.path().to_owned()).with_learned(learned.clone());
+    let engine = Engine::new(config, temp.path().to_owned());
     let events = events(&temp);
     engine.ensure().unwrap_or_else(|error| {
         let log = fs::read_to_string(temp.path().join("backend.log")).unwrap_or_default();
@@ -387,14 +379,9 @@ read_pcm()
     });
     let boosted = event(&events);
     assert!(Path::new(&boosted).is_file());
-    assert_eq!(event(&events), "Niri\nniri\nGrafana\ngrafana");
-    learned.remove("Grafana").unwrap();
-    engine.ensure().unwrap();
-    assert!(!Path::new(&boosted).exists());
-    let hotwords = event(&events);
     assert_eq!(event(&events), "Niri\nniri");
     engine.stop();
-    assert!(!Path::new(&hotwords).exists());
+    assert!(!Path::new(&boosted).exists());
 }
 
 #[test]

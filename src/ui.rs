@@ -278,7 +278,7 @@ fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::S
         for term in words {
             let heard = term.heard_as();
             let detail = if heard.is_empty() {
-                "Saved. Needs “Listen for my words” in Advanced.".into()
+                "Not replaced yet. If it stays wrong, add it under Your words.".into()
             } else {
                 format!("Heard as: {}", heard.join(", "))
             };
@@ -328,7 +328,7 @@ fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::S
     setting(
         &group,
         "Learn from my corrections",
-        "Fix a wrong word in the text you dictated, then copy the text. After three times, Hype Flow fixes it for you. Words are saved only on this computer.",
+        "Fix a wrong word in the text you dictated, then copy the text. Hype Flow then fixes many names for you, some after a second time. Words are saved only on this computer.",
         &switch,
     );
     let list = gtk::Box::new(gtk::Orientation::Vertical, 0);

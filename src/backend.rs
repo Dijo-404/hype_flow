@@ -8,7 +8,7 @@ use crate::setup::{
     variant_for_path,
 };
 use crate::text_processing::spoken_punctuation;
-use crate::vocabulary::{hotwords, terms};
+use crate::vocabulary::hotwords;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::env;
@@ -304,7 +304,6 @@ struct Worker {
     stdin: ChildStdin,
     stdout: ChildStdout,
     _hotwords: Option<NamedTempFile>,
-    boosted: Vec<String>,
     epoch: u64,
     grammar: bool,
     edits_pending: bool,
@@ -437,20 +436,6 @@ impl Engine {
         self
     }
 
-    fn knows(&self, boosted: &[String]) -> bool {
-        let known = self.learned.as_ref().map(|learned| learned.active());
-        boosted
-            .iter()
-            .all(|word| known.iter().flatten().any(|term| term.word == *word))
-    }
-
-    fn hotwords(&self, boosted: &[String]) -> Result<String> {
-        let mut words = terms(&self.config.prompt)?;
-        words.extend_from_slice(boosted);
-        words.truncate(100);
-        hotwords(&words.join("\n"))
-    }
-
     pub(crate) fn normalizes_ctc_preroll(&self) -> bool {
         self.config.cut_silence && variant_for_path(Path::new(&self.config.model)) == "parakeet-ctc"
     }
@@ -491,7 +476,6 @@ impl Engine {
         );
         if let Some(active) = worker.as_mut()
             && active.epoch == epoch
-            && self.knows(&active.boosted)
             && !active.group.exited()?
             && (!active.edits_pending
                 || active
@@ -585,12 +569,8 @@ impl Engine {
             command.arg(flag).arg(value);
         }
         let mut context_file = None;
-        let mut boosted = Vec::new();
         if config.vocabulary_boosting {
-            if let Some(learned) = &self.learned {
-                boosted = learned.boosted();
-            }
-            let vocabulary = self.hotwords(&boosted)?;
+            let vocabulary = hotwords(&config.prompt)?;
             if !vocabulary.is_empty() {
                 ensure!(
                     model.join("bpe.vocab").is_file(),
@@ -659,7 +639,6 @@ impl Engine {
             stdin,
             stdout,
             _hotwords: context_file,
-            boosted,
             epoch,
             grammar,
             edits_pending: false,

@@ -60,6 +60,10 @@ static CUT_OFF: LazyLock<FancyRegex> = LazyLock::new(|| {
     .unwrap()
 });
 const CLAUSE_OPENERS: &str = "what whatever who whoever which whichever that if as when whenever where wherever how however than all everything anything there here though although since once until unless while whether before after of in on at for with from by to about like into way";
+const BEFORE_NAMES: &str = "on in to from with by at for about of over through into via using under without between like a an the my your our their";
+const FUNCTION_WORDS: &str = "and or his her its this that these those it i you he she we they me us him them up out off down what who how why when where if so not no be been let is are was were do does did has have had can could will would should";
+const BEFORE_NOUNS: &str = "a an any some no very so too more most less";
+const DETERMINERS: &str = "the my your our their his her its this that these those";
 const QUESTION_WORDS: &str = "what how which whose where who";
 static HORIZONTAL_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").unwrap());
 static NOISE_TAGS: LazyLock<Regex> = LazyLock::new(|| {
@@ -156,6 +160,7 @@ fn edit_matches(
 struct Replacements {
     pattern: FancyRegex,
     values: HashMap<String, String>,
+    everyday: HashMap<String, bool>,
     learned: bool,
 }
 
@@ -168,9 +173,21 @@ impl Replacements {
             let words = pattern.replace(SPACE, r"[ \t]");
             pattern = format!(r"(?<![/@\\.]){words}(?![/@\\]|\.{WORD}|[^“”\n]*”)");
         }
+        let everyday = if learned {
+            let known = crate::learned::known_words();
+            let phrases = pairs
+                .iter()
+                .filter(|(heard, word)| !word.contains(' ') && all_known(heard.split(' '), &known));
+            phrases
+                .map(|(heard, _)| (heard.clone(), heard.split(' ').any(is_function_word)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         Ok(Some(Self {
             pattern: FancyRegex::new(&pattern)?,
             values: pairs.iter().cloned().collect(),
+            everyday,
             learned,
         }))
     }
@@ -183,6 +200,22 @@ impl Replacements {
                 .get(key.as_str())
                 .map_or(matched, String::as_str);
             let before = output.trim_end_matches(' ');
+            let beside = before.rsplit(whitespace).next().map(str::to_lowercase);
+            let after = |list: &str| {
+                let beside = beside.as_deref();
+                list.split(' ').any(|word| beside == Some(word))
+            };
+            if self.everyday.get(&key).is_some_and(|loose| {
+                if *loose {
+                    !after(BEFORE_NAMES)
+                } else {
+                    after(BEFORE_NOUNS)
+                        || after(DETERMINERS) && key.split([' ', '-']).all(is_common_word)
+                }
+            }) {
+                output.push_str(matched);
+                return Ok(());
+            }
             let same_start = value
                 .split_once(' ')
                 .is_some_and(|(first, _)| key.starts_with(&format!("{first} ")));
@@ -284,16 +317,32 @@ pub(crate) fn is_small_word(word: &str) -> bool {
     words.take(300).any(|small| small == word)
 }
 
-fn fuzzy_keys(vocabulary: &[(String, String)]) -> Vec<FuzzyKey<'_>> {
+pub(crate) fn is_function_word(word: &str) -> bool {
+    let word = word.split(['\'', '’']).next();
+    let mut words = BEFORE_NAMES.split(' ').chain(FUNCTION_WORDS.split(' '));
+    words.any(|small| Some(small) == word)
+}
+
+fn all_known<'a>(mut words: impl Iterator<Item = &'a str>, known: &str) -> bool {
+    words.all(|word| {
+        word.split('-').all(|part| {
+            let stem = part.split(['\'', '’']).find(|stem| stem.contains(alnum));
+            stem.is_none_or(|stem| known.contains(&format!("\n{}\n", key(stem))))
+        })
+    })
+}
+
+fn fuzzy_keys<'a>(vocabulary: impl Iterator<Item = &'a (String, String)>) -> Vec<FuzzyKey<'a>> {
     let mut keys = Vec::new();
-    for (_, word) in vocabulary {
+    for (heard, word) in vocabulary {
         if edges(word) != ("", "") {
             continue;
         }
         let first = key(word);
         let expanded = key(&word.replace('&', " and "));
         let alternate = (expanded != first).then_some(expanded);
-        for value in [Some(first), alternate].into_iter().flatten() {
+        let heard = Some(key(heard)).filter(|heard| *heard != first);
+        for value in [Some(first), alternate, heard].into_iter().flatten() {
             if value.len() >= 3 && value.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
                 keys.push(FuzzyKey {
                     sound: value
@@ -396,6 +445,7 @@ fn near_misses(
     keys: &[FuzzyKey<'_>],
     tolerance: f64,
     allowed: Option<&HashSet<String>>,
+    reserved: Option<&HashSet<String>>,
 ) -> String {
     if keys.is_empty() {
         return text.to_owned();
@@ -421,7 +471,10 @@ fn near_misses(
                 continue;
             }
             if (index..end).any(|at| {
+                let tail = words[at].len() - word_edges[at].1.len();
                 words[at].contains(['@', '/', '\\'])
+                    || reserved.is_some()
+                        && !words[at][word_edges[at].0.len()..tail].chars().all(alnum)
                     || word_keys[at].is_empty()
                         && (at == index || at == end - 1 || words[at] != "&")
             }) {
@@ -448,10 +501,16 @@ fn near_misses(
             }
             if let Some((word, score)) = closest(&candidate, keys, tolerance)
                 && score < best_score
-                && (score == 0.0
-                    || !known
-                        .get_or_init(crate::learned::known_words)
-                        .contains(&format!("\n{candidate}\n")))
+                && (score == 0.0 && reserved.is_none() || {
+                    let known = known.get_or_init(crate::learned::known_words);
+                    !known.contains(&format!("\n{candidate}\n"))
+                        && reserved.is_none_or(|reserved| {
+                            !word_keys[index..end]
+                                .iter()
+                                .any(|word| reserved.contains(word))
+                                && !all_known(words[index..end].iter().copied(), known)
+                        })
+                })
             {
                 best = Some((end, word));
                 best_score = score;
@@ -462,7 +521,12 @@ fn near_misses(
         }
         if let Some((end, replacement)) = best {
             result.push_str(word_edges[index].0);
-            result.push_str(&cased(words[index], replacement));
+            let inside = index > 0 && !word_edges[index - 1].1.contains(['.', '!', '?']);
+            if reserved.is_some() && inside {
+                result.push_str(replacement);
+            } else {
+                result.push_str(&cased(words[index], replacement));
+            }
             result.push_str(word_edges[end - 1].1);
             index = end;
         } else {
@@ -473,7 +537,11 @@ fn near_misses(
     result
 }
 
-fn remove_repetitions(text: &str, repeated: &FancyRegex) -> Result<String> {
+fn remove_repetitions(
+    text: &str,
+    repeated: &FancyRegex,
+    vocabulary: &[(String, String)],
+) -> Result<String> {
     let mut lowered = String::with_capacity(text.len());
     let mut offsets = Vec::with_capacity(text.len() + 1);
     for (offset, character) in text.char_indices() {
@@ -510,7 +578,10 @@ fn remove_repetitions(text: &str, repeated: &FancyRegex) -> Result<String> {
                     .any(|start| again.starts_with(start))
                 || listed(CLAUSE_OPENERS, 1)
                 || listed(QUESTION_WORDS, 4));
-        if name || clause || crate::restarts::legitimate_double(first_word.as_str()) {
+        let saved = vocabulary
+            .iter()
+            .any(|(term, _)| term == first_word.as_str());
+        if name && !saved || clause || crate::restarts::legitimate_double(first_word.as_str()) {
             continue;
         }
         output.push_str(&text[end..offsets[repetition.start()]]);
@@ -530,8 +601,8 @@ fn vocabulary_echo(text: &str, vocabulary: &[(String, String)]) -> bool {
     vocabulary.iter().any(|(_, term)| {
         let term = key(term);
         !crate::restarts::legitimate_double(&term)
-            && words.iter().filter(|word| **word == term).count() >= 3
-            && words.iter().filter(|word| **word == term).count() * 4 >= words.len() * 3
+            && words.len() >= 3
+            && words.iter().all(|word| *word == term)
     })
 }
 
@@ -540,6 +611,7 @@ struct Compiled {
     vocabulary_rules: Option<Replacements>,
     replacements: Option<Replacements>,
     learned_rules: Option<Replacements>,
+    reserved: HashSet<String>,
     filters: Option<FancyRegex>,
 }
 
@@ -579,7 +651,10 @@ fn compiled(
         .flatten();
     let learned_rules = values
         .auto_correct
-        .then(|| Replacements::new(learned, true))
+        .then(|| {
+            let rules = learned.iter().filter(|(heard, word)| heard != word);
+            Replacements::new(&rules.cloned().collect::<Vec<_>>(), true)
+        })
         .transpose()?
         .flatten();
     let filters = if values.filter_words
@@ -591,7 +666,10 @@ fn compiled(
     } else {
         None
     };
+    let written = rules.iter().chain(vocabulary).chain(learned);
+    let reserved = written.flat_map(|(_, text)| text.split(whitespace).map(crate::cleanup::key));
     let compiled = Arc::new(Compiled {
+        reserved: reserved.collect(),
         blocked,
         vocabulary_rules,
         replacements,
@@ -656,9 +734,16 @@ pub fn process_with_confidence(
         vocabulary_rules,
         replacements,
         learned_rules,
+        reserved,
         filters,
     } = &*compiled;
-    let fuzzy = values.fuzzy_vocabulary.then(|| fuzzy_keys(&vocabulary));
+    let fuzzy = values
+        .fuzzy_vocabulary
+        .then(|| fuzzy_keys(vocabulary.iter()));
+    let names = learned
+        .iter()
+        .filter(|(heard, word)| heard != word && !word.contains(' '));
+    let fuzzy_learned = values.auto_correct.then(|| fuzzy_keys(names));
     let preserve = |matched: &str| {
         let word = matched.trim_matches([' ', ',', ';', ':']);
         let mut uppercase = false;
@@ -668,6 +753,11 @@ pub fn process_with_confidence(
         }) && uppercase
             && word.chars().count() > 1
             && !blocked.iter().any(|item| item == word)
+    };
+    let boosted = if values.vocabulary_boosting {
+        &vocabulary[..]
+    } else {
+        &[]
     };
     let mut removed = false;
     let mut plain = |segment: &str| -> Result<String> {
@@ -721,14 +811,16 @@ pub fn process_with_confidence(
         if let Some(replacements) = &learned_rules {
             text = replacements.apply(&text)?;
         }
-        if let Some(keys) = &fuzzy
-            && !keys.is_empty()
-            && !text.trim_matches(whitespace).is_empty()
-        {
+        for (keys, reserved) in [(&fuzzy, None), (&fuzzy_learned, Some(reserved))] {
+            let Some(keys) = keys else { continue };
+            let quoted = reserved.is_some() && text.contains(['“', '”']);
+            if keys.is_empty() || quoted || text.trim_matches(whitespace).is_empty() {
+                continue;
+            }
             let trimmed_start = text.trim_start_matches(whitespace);
             let trimmed = trimmed_start.trim_end_matches(whitespace);
             let start = text.len() - trimmed_start.len();
-            let matched = near_misses(trimmed, keys, values.fuzzy_tolerance, allowed);
+            let matched = near_misses(trimmed, keys, values.fuzzy_tolerance, allowed, reserved);
             text.replace_range(start..start + trimmed.len(), &matched);
         }
         if values.spoken_commands {
@@ -747,8 +839,9 @@ pub fn process_with_confidence(
         }
         if values.remove_repetitions {
             let spaced = HORIZONTAL_SPACES.replace_all(&text, " ");
-            text = remove_repetitions(&CUT_OFF.try_replacen(&spaced, 0, "$1")?, &REPEATED)?;
-            text = remove_repetitions(&text, &REPEATED_PHRASE)?;
+            text =
+                remove_repetitions(&CUT_OFF.try_replacen(&spaced, 0, "$1")?, &REPEATED, boosted)?;
+            text = remove_repetitions(&text, &REPEATED_PHRASE, &[])?;
         }
         let text = format!(
             "{}{text}{}",
@@ -888,16 +981,36 @@ mod product_tests {
     }
 
     #[test]
+    fn a_doubled_vocabulary_word_is_written_once() {
+        let mut values = Config {
+            prompt: "Niri".into(),
+            vocabulary_boosting: true,
+            ..Config::default()
+        };
+        for (text, wanted) in [
+            ("Open Niri Niri Niri now.", "Open Niri now."),
+            ("Open Niri Niri Niri.", "Open Niri."),
+            ("Ask Duran Duran now.", "Ask Duran Duran now."),
+        ] {
+            assert_eq!(process(text, &values).unwrap(), wanted);
+        }
+        values.prompt = "Duran".into();
+        values.vocabulary_boosting = false;
+        let text = "Ask Duran Duran now.";
+        assert_eq!(process(text, &values).unwrap(), text);
+    }
+
+    #[test]
     fn learned_rules_follow_user_rules_and_keep_protected_text() {
         let values = Config {
             corrections: "one => neerie".into(),
             ..Config::default()
         };
-        let learned = [("near e".into(), "niri".into())];
-        let text = "Near e, `near e`, \"near e\", https://near.e/near and one.";
+        let learned = [("neer e".into(), "niri".into())];
+        let text = "Neer e, `neer e`, \"neer e\", https://neer.e/neer and one.";
         assert_eq!(
             process_with_confidence(text, &values, &[], &learned).unwrap(),
-            "Niri, `near e`, \"near e\", https://near.e/near and neerie."
+            "Niri, `neer e`, \"neer e\", https://neer.e/neer and neerie."
         );
         let learned = [("web hook".into(), "webhook".into())];
         for (text, wanted) in [

@@ -143,7 +143,8 @@ fn clean(
     values: &Config,
     learned: &Learned,
 ) -> Result<String> {
-    let rules = learned.rules(values)?;
+    let mut rules = learned.rules(values)?;
+    rules.extend(learned.kept());
     cleanup::process_with_confidence(&heard.text, values, &heard.words, &rules)
 }
 

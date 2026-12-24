@@ -220,7 +220,7 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert_eq!(home.badge.text(), "Setup needed");
     shot("setup-needed");
     home.update("idle", "Ready", true);
-    assert_eq!(learned.boosted(), ["niri"]);
+    assert_eq!(learned.active()[0].word, "niri");
     let remove = button(home.stack.upcast_ref(), "Remove for good").unwrap();
     remove.emit_clicked();
     assert!(learned.active().is_empty());

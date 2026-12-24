@@ -33,9 +33,8 @@ fuzzy_tolerance = 0.18
 
 # Learn a word after you correct it in pasted text and copy the result. The next
 # dictation compares that copy with the last five dictations, kept only in memory.
-# The first correction is saved, two make the word count as learned, and three start
-# the automatic replacement. A pair of everyday words, such as "grammar correction",
-# is replaced after two.
+# One correction starts the automatic replacement, or two when every misheard word
+# is an everyday word, as in "sales force" or "grammar collection".
 # Needs paste = true.
 # Learned replacements follow auto_correct and run after the rules below.
 learn_words = true

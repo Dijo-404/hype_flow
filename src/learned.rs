@@ -14,7 +14,10 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cleanup::{corrections, distance, edges, is_common_word, is_small_word, key, sound_codes},
+    cleanup::{
+        corrections, distance, edges, is_common_word, is_function_word, is_small_word, key,
+        sound_codes,
+    },
     config::{Config, stage_settings},
     itn::number_words,
     vocabulary::{casefold, split_lines, terms, whitespace},
@@ -24,12 +27,10 @@ const ENGLISH_WORDS: &[u8] = include_bytes!("../assets/english_words.txt.bz2");
 const KNOWN_NAMES: &str = include_str!("../assets/known_names.txt");
 const ENDINGS: [&str; 10] = ["", "s", "es", "d", "ed", "r", "er", "rs", "ers", "ing"];
 const RECENT_DICTATIONS: usize = 5;
-const WORD_VOTES: u32 = 2;
-const RULE_VOTES: u32 = 3;
+const RULE_VOTES: u32 = 2;
 const VOTE_DAYS: u64 = 60;
 const HEARD_FORMS: usize = 5;
 const ALIGNMENT_LIMIT: usize = 2_000_000;
-const BOOSTED_WORDS: usize = 10;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -44,26 +45,37 @@ pub struct Term {
 impl Term {
     fn active(&self) -> bool {
         !self.blocked
-            && self.votes >= WORD_VOTES
-            && (!self.phrase() || self.heard.values().any(|votes| *votes >= WORD_VOTES))
+            && self.votes >= 1
+            && (!self.phrase() || self.heard.values().any(|votes| *votes >= RULE_VOTES))
     }
 
     fn phrase(&self) -> bool {
         self.word.contains(' ')
     }
 
-    fn rule_votes(&self) -> u32 {
-        if self.phrase() {
-            WORD_VOTES
-        } else {
-            RULE_VOTES
+    fn hear(&mut self, heard: String, votes: u32) {
+        if self.heard.len() == HEARD_FORMS && !self.heard.contains_key(&heard) {
+            let forms = self.heard.iter();
+            let weakest = forms.min_by_key(|(_, votes)| (**votes == 0, **votes));
+            let weakest = weakest.map(|(heard, _)| heard.clone());
+            self.heard.remove(&weakest.unwrap());
         }
+        self.heard
+            .entry(heard)
+            .and_modify(|known| {
+                *known = if votes.min(*known) == 0 {
+                    0
+                } else {
+                    *known + votes
+                }
+            })
+            .or_insert(votes);
     }
 
     pub fn heard_as(&self) -> Vec<&str> {
         self.heard
             .iter()
-            .filter(|(_, votes)| self.active() && **votes >= self.rule_votes())
+            .filter(|(_, votes)| self.active() && **votes >= RULE_VOTES)
             .map(|(heard, _)| heard.as_str())
             .collect()
     }
@@ -124,7 +136,8 @@ struct Lesson {
     alike: bool,
     trusted: bool,
     teaches: bool,
-    rule: bool,
+    said: bool,
+    votes: u32,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -174,19 +187,21 @@ fn changed_spans(old: &[Token<'_>], new: &[Token<'_>]) -> (Range<usize>, Vec<Spa
         Add,
     }
     let width = new.len() + 1;
+    let edit = old.len() + 1;
     let mut cost = vec![0; width];
     let mut steps = vec![Step::Drop; old.len() * width];
     for (row, word) in old.iter().enumerate() {
         let mut diagonal = cost[0];
-        cost[0] = row + 1;
+        cost[0] = (row + 1) * (edit + 1);
         for column in 1..width {
             let same = word.key == new[column - 1].key;
-            let swapped = diagonal + usize::from(!same);
+            let swapped = diagonal + if same { 0 } else { edit + 1 };
             diagonal = cost[column];
-            let best = swapped.min(diagonal + 1).min(cost[column - 1] + 1);
+            let dropped = diagonal + edit + 1;
+            let best = swapped.min(dropped).min(cost[column - 1] + edit);
             steps[row * width + column] = if best == swapped {
                 if same { Step::Keep } else { Step::Swap }
-            } else if best == diagonal + 1 {
+            } else if best == dropped {
                 Step::Drop
             } else {
                 Step::Add
@@ -196,7 +211,8 @@ fn changed_spans(old: &[Token<'_>], new: &[Token<'_>]) -> (Range<usize>, Vec<Spa
     }
     let last = (0..width).rev().min_by_key(|column| cost[*column]).unwrap();
     let (mut row, mut column) = (old.len(), last);
-    let mut end = (row, column);
+    let changed_end = row > 0 && steps[(row - 1) * width + last] != Step::Keep;
+    let mut end = (row, reach(last, new.len(), changed_end));
     let mut spans = Vec::new();
     while row > 0 {
         let step = steps[(row - 1) * width + column];
@@ -210,9 +226,40 @@ fn changed_spans(old: &[Token<'_>], new: &[Token<'_>]) -> (Range<usize>, Vec<Spa
         column -= usize::from(step != Step::Drop);
     }
     if (row, column) != end {
-        spans.push((row..end.0, column..end.1));
+        spans.push((row..end.0, reach(column, 0, end.0 > 0)..end.1));
     }
     (column..last, spans)
+}
+
+fn reach(column: usize, edge: usize, changed: bool) -> usize {
+    if changed && column.abs_diff(edge) <= 2 {
+        edge
+    } else {
+        column
+    }
+}
+
+fn pairs(
+    old: &[Token<'_>],
+    new: &[Token<'_>],
+    mut heard: Range<usize>,
+    mut wanted: Range<usize>,
+) -> Vec<Span> {
+    let mut result = Vec::new();
+    while wanted.len() > 1 && heard.len() >= wanted.len() {
+        let target = key(new[wanted.start].text);
+        let cut = (heard.start + 1..=heard.end + 1 - wanted.len())
+            .min_by_key(|cut| {
+                let said: String = old[heard.start..*cut].iter().map(|t| key(t.text)).collect();
+                distance(&said, &target)
+            })
+            .unwrap();
+        result.push((heard.start..cut, wanted.start..wanted.start + 1));
+        heard.start = cut;
+        wanted.start += 1;
+    }
+    result.push((heard, wanted));
+    result
 }
 
 fn compare(pasted: &str, copied: &[Token<'_>]) -> Option<Edit> {
@@ -239,11 +286,9 @@ fn compare(pasted: &str, copied: &[Token<'_>]) -> Option<Edit> {
         let whole = (heard.start > 0 || wanted.start == 0)
             && (heard.end < old.len() || wanted.end == copied.len());
         if whole && (1..=3).contains(&heard.len()) && (1..=3).contains(&wanted.len()) {
-            let starts = copied[wanted.start].starts;
             let recased = heard.start > 0
                 && old[heard.start - 1].text != copied[wanted.start - 1].text
                 || heard.end < old.len() && old[heard.end].text != copied[wanted.end].text;
-            let wanted: Vec<_> = copied[wanted].iter().map(|token| token.text).collect();
             let beside = |index: usize, joins: bool| {
                 old.get(index)
                     .filter(|token| joins && token.text.len() > 2 && plain(token.text))
@@ -251,14 +296,21 @@ fn compare(pasted: &str, copied: &[Token<'_>]) -> Option<Edit> {
                     .map(|token| token.key.clone())
             };
             let after = heard.end < old.len() && !old[heard.end].starts;
-            fixes.push(Fix {
-                before: beside(heard.start.wrapping_sub(1), !old[heard.start].starts),
-                after: beside(heard.end, after),
-                heard: old[heard].iter().map(|token| token.key.clone()).collect(),
-                wanted: wanted.join(" "),
-                starts,
-                recased,
-            });
+            for (part, word) in pairs(&old, copied, heard.clone(), wanted) {
+                let first = part.start == heard.start && !old[heard.start].starts;
+                fixes.push(Fix {
+                    before: beside(heard.start.wrapping_sub(1), first),
+                    after: beside(heard.end, after && part.end == heard.end),
+                    heard: old[part].iter().map(|token| token.key.clone()).collect(),
+                    starts: copied[word.start].starts,
+                    wanted: copied[word]
+                        .iter()
+                        .map(|token| token.text)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    recased,
+                });
+            }
         }
     }
     Some(Edit {
@@ -271,7 +323,7 @@ fn compare(pasted: &str, copied: &[Token<'_>]) -> Option<Edit> {
 
 fn sounds_like(heard: &str, wanted: &str) -> bool {
     let score = distance(heard, wanted) as f64 / heard.len().max(wanted.len()) as f64;
-    score <= 0.25 || score <= 0.6 && sound_codes(heard) == sound_codes(wanted)
+    score < 0.3 || score <= 0.6 && sound_codes(heard) == sound_codes(wanted)
 }
 
 fn inflected(heard: &str, wanted: &str) -> bool {
@@ -301,10 +353,11 @@ fn without_neighbours<'a>(mut heard: &'a [String], target: &str) -> &'a [String]
     while let [first, .., last] = heard {
         let score = distance(&joined(heard), target);
         let shorter = [(first, &heard[1..]), (last, &heard[..heard.len() - 1])];
-        let Some((_, rest)) = shorter
-            .into_iter()
-            .find(|(edge, rest)| is_common_word(edge) && distance(&joined(rest), target) < score)
-        else {
+        let Some((_, rest)) = shorter.into_iter().find(|(edge, rest)| {
+            let rest = joined(rest);
+            let part = rest != target && (target.starts_with(&rest) || target.ends_with(&rest));
+            is_function_word(edge) && !part && distance(&rest, target) < score
+        }) else {
             break;
         };
         heard = rest;
@@ -352,7 +405,8 @@ fn phrase_lessons(raw: &str, fix: &Fix) -> Result<Vec<Lesson>> {
                 alike: true,
                 trusted: true,
                 teaches: said,
-                rule: said,
+                said: false,
+                votes: u32::from(said),
             }
         })
         .collect())
@@ -380,7 +434,7 @@ fn lesson(raw: &str, fix: &Fix) -> Result<Lesson> {
     let spoken = words.join(" ");
     let plain_capital = fix.starts && !wanted.chars().skip(1).any(char::is_uppercase);
     let trusted = !fix.recased && !plain_capital;
-    let word = if trusted {
+    let mut word = if trusted {
         wanted.clone()
     } else {
         wanted.to_lowercase()
@@ -397,7 +451,7 @@ fn lesson(raw: &str, fix: &Fix) -> Result<Lesson> {
         && heard.is_ascii()
         && raw.contains(&format!(" {spoken} "))
         && !is_common_word(&word);
-    let mut rule = false;
+    let mut votes = 0;
     if teaches {
         let english = english_words()?;
         let known = format!("{english}{KNOWN_NAMES}").to_ascii_lowercase();
@@ -407,8 +461,17 @@ fn lesson(raw: &str, fix: &Fix) -> Result<Lesson> {
         });
         let misheard = unknown || words.len() > 1 && heard == target;
         let lower = word.to_ascii_lowercase();
-        teaches = !listed(&english, &lower) || misheard && word != lower;
-        rule = misheard && heard.len() > 2 && !words.iter().all(|word| is_common_word(word));
+        let new = !listed(&english, &lower);
+        teaches = new || misheard && word != lower;
+        if new && !fix.recased {
+            word.clone_from(wanted);
+        }
+        let everyday = words.iter().all(|word| is_common_word(word));
+        let respaced = heard == target && everyday && (!trusted || word == lower);
+        let ordinary = respaced || !unknown && ["a", "an"].contains(&&*words[0]);
+        if !ordinary && (words.len() > 1 || misheard && heard.len() > 2 && !everyday) {
+            votes = if unknown { RULE_VOTES } else { 1 };
+        }
     }
     Ok(Lesson {
         heard: spoken,
@@ -416,7 +479,8 @@ fn lesson(raw: &str, fix: &Fix) -> Result<Lesson> {
         alike,
         trusted,
         teaches,
-        rule,
+        said: raw.contains(&format!(" {} ", casefold(wanted))),
+        votes,
     })
 }
 
@@ -482,10 +546,10 @@ fn learn(terms: &mut Vec<Term>, kept: &str, lessons: Vec<Lesson>, day: u64) {
             .iter_mut()
             .find(|term| term.active() && casefold(&term.word) == lesson.heard)
         {
-            let restored = term.heard.get_mut(&word);
-            term.votes -= u32::from(lesson.alike || restored.is_some());
-            if let Some(votes) = restored {
-                *votes = 0;
+            let restored = term.heard.contains_key(&word);
+            term.votes -= u32::from(restored || lesson.alike && !lesson.said);
+            if restored || lesson.alike || lesson.said {
+                term.hear(word.clone(), 0);
             }
         }
         if !lesson.teaches || voted.contains(&word) {
@@ -504,37 +568,28 @@ fn learn(terms: &mut Vec<Term>, kept: &str, lessons: Vec<Lesson>, day: u64) {
         };
         if day.saturating_sub(term.last_day) > VOTE_DAYS {
             let active = term.active();
-            let needed = term.rule_votes();
             term.votes *= u32::from(active);
             term.heard
-                .retain(|_, votes| *votes == 0 || active && *votes >= needed);
+                .retain(|_, votes| *votes == 0 || active && *votes >= RULE_VOTES);
         }
         if lesson.trusted {
             term.word = lesson.word;
         }
         term.votes += 1;
         term.last_day = day;
-        if lesson.rule {
-            if term.heard.len() == HEARD_FORMS && !term.heard.contains_key(&lesson.heard) {
-                let weakest = term
-                    .heard
-                    .iter()
-                    .min_by_key(|(_, votes)| (**votes == 0, **votes));
-                let weakest = weakest.map(|(heard, _)| heard.clone());
-                term.heard.remove(&weakest.unwrap());
-            }
-            term.heard
-                .entry(lesson.heard)
-                .and_modify(|votes| *votes += u32::from(*votes > 0))
-                .or_insert(1);
+        if lesson.votes > 0 {
+            term.hear(lesson.heard, lesson.votes);
         }
         voted.push(word);
         terms.push(term);
     }
     for term in terms {
+        let settled = term.active() && !voted.contains(&casefold(&term.word));
         term.heard.retain(|heard, votes| {
             let rejected = *votes == 0;
-            *votes = votes.saturating_sub(u32::from(kept.contains(&format!(" {heard} "))));
+            let gated = settled && *votes >= RULE_VOTES && heard.split(' ').any(is_function_word);
+            let kept = !gated && kept.contains(&format!(" {heard} "));
+            *votes = votes.saturating_sub(u32::from(kept));
             rejected || *votes > 0
         });
     }
@@ -543,7 +598,7 @@ fn learn(terms: &mut Vec<Term>, kept: &str, lessons: Vec<Lesson>, day: u64) {
 fn trim(terms: &mut Vec<Term>) {
     let class = |term: &Term| (term.blocked, term.active());
     for (kind, limit) in [
-        ((false, true), 30),
+        ((false, true), 100),
         ((false, false), 200),
         ((true, false), 200),
     ] {
@@ -607,13 +662,6 @@ impl Learned {
         active
     }
 
-    pub fn boosted(&self) -> Vec<String> {
-        let mut active = self.active();
-        active.retain(|term| !term.phrase());
-        active.truncate(BOOSTED_WORDS);
-        active.into_iter().map(|term| term.word).collect()
-    }
-
     pub fn rules(&self, values: &Config) -> Result<Vec<(String, String)>> {
         let mut wins: BTreeMap<_, _> = terms(&values.prompt)?
             .into_iter()
@@ -648,6 +696,15 @@ impl Learned {
             }
         }
         Ok(rules)
+    }
+
+    pub fn kept(&self) -> Vec<(String, String)> {
+        let active = self.active().into_iter().flat_map(|term| {
+            let rejected = term.heard.into_iter().filter(|(_, votes)| *votes == 0);
+            let word = casefold(&term.word);
+            rejected.map(|(heard, _)| heard).chain([word])
+        });
+        active.map(|word| (word.clone(), word)).collect()
     }
 
     pub fn observe(&self, raw: &str, pasted: &str, copied: Option<&str>) -> Result<Vec<String>> {
@@ -804,12 +861,18 @@ mod tests {
         }
     }
 
+    fn names(learned: &Learned) -> Vec<String> {
+        let words = learned.active().into_iter().map(|term| term.word);
+        words.filter(|word| !word.contains(' ')).collect()
+    }
+
     fn rules(learned: &Learned) -> Vec<(String, String)> {
         learned.rules(&Config::default()).unwrap()
     }
 
     fn clean(text: &str, values: &Config, learned: &Learned) -> String {
-        let rules = learned.rules(values).unwrap();
+        let mut rules = learned.rules(values).unwrap();
+        rules.extend(learned.kept());
         cleanup::process_with_confidence(text, values, &[], &rules).unwrap()
     }
 
@@ -818,30 +881,18 @@ mod tests {
     }
 
     #[test]
-    fn repeated_corrections_become_words_then_rules() {
+    fn an_unlisted_word_needs_one_correction_and_listed_words_two() {
         let (_directory, learned) = fresh();
         teach(&learned, "neerie", "niri", 1);
-        assert!(learned.active().is_empty());
-        teach(&learned, "neerie", "niri", 1);
-        assert!(learned.active().is_empty());
-        let (_directory, learned) = fresh();
-        teach(&learned, "neerie", "niri", 2);
-        assert_eq!(learned.boosted(), ["niri"]);
-        assert!(rules(&learned).is_empty());
-        let said = SENTENCES[2].replace("{}", "neerie");
-        let wanted = SENTENCES[2].replace("{}", "niri");
-        assert_eq!(correct(&learned, &said, &said, &wanted), ["niri"]);
+        assert_eq!(names(&learned), ["niri"]);
         assert_eq!(rules(&learned), [("neerie".into(), "niri".into())]);
         let (_directory, learned) = fresh();
-        teach(&learned, "git hub", "GitHub", 2);
+        teach(&learned, "git hub", "GitHub", 1);
+        assert_eq!(names(&learned), ["GitHub"]);
         assert!(rules(&learned).is_empty());
-        let said = SENTENCES[2].replace("{}", "git hub");
-        correct(
-            &learned,
-            &said,
-            &said,
-            &SENTENCES[2].replace("{}", "GitHub"),
-        );
+        let said = SENTENCES[1].replace("{}", "git hub");
+        let wanted = SENTENCES[1].replace("{}", "GitHub");
+        correct(&learned, &said, &said, &wanted);
         assert_eq!(
             clean("Open git hub, `git hub`.", &Config::default(), &learned),
             "Open GitHub, `git hub`."
@@ -878,7 +929,7 @@ mod tests {
             let (_directory, learned) = fresh();
             teach(&learned, &from, &to, 3);
             assert!(rules(&learned).is_empty(), "{from} => {to}");
-            words.extend(learned.boosted());
+            words.extend(names(&learned));
         }
         println!("words from ordinary edits: {words:?}");
         assert!(words.len() <= 10);
@@ -891,7 +942,7 @@ mod tests {
         for (heard, wanted) in &fixes {
             let (_directory, learned) = fresh();
             teach(&learned, heard, wanted, 3);
-            if learned.boosted() == [wanted.clone()] {
+            if names(&learned) == [wanted.clone()] {
                 words += 1;
             } else {
                 missed.push((heard, wanted));
@@ -911,11 +962,11 @@ mod tests {
         for (heard, wanted) in cases().fixes {
             let (_trial, trial) = fresh();
             teach(&trial, &heard, &wanted, 3);
-            if !rules(&trial).is_empty() && rules(&learned).len() < 30 {
+            if !rules(&trial).is_empty() && rules(&learned).len() < 60 {
                 teach(&learned, &heard, &wanted, 3);
             }
         }
-        assert_eq!(rules(&learned).len(), 30);
+        assert_eq!(rules(&learned).len(), 60);
         for name in cases().names {
             for text in [
                 name.clone(),
@@ -979,14 +1030,14 @@ mod tests {
             raw,
             &format!("Notes from before.\n\nHello, {good}. More text follows here."),
         );
-        assert_eq!(saved(&learned)[0].heard["neerie"], 1);
+        assert_eq!(rules(&learned).len(), 1);
         correct(
             &learned,
             "neerie runs well and neerie is quick to start",
             "neerie runs well and neerie is quick to start",
             "neerie runs very well and neerie is quick to begin",
         );
-        assert!(saved(&learned)[0].heard.is_empty());
+        assert!(rules(&learned).is_empty());
     }
 
     #[test]
@@ -1010,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn sentence_capitals_are_not_learned() {
+    fn a_capital_at_a_sentence_start_stays_until_the_word_is_seen_inside_one() {
         let (_directory, learned) = fresh();
         for (raw, copied) in [
             ("Neerie is my window manager", "Niri is my window manager"),
@@ -1021,7 +1072,7 @@ mod tests {
         ] {
             correct(&learned, raw, raw, copied);
         }
-        assert_eq!(learned.boosted(), ["niri"]);
+        assert_eq!(names(&learned), ["Niri"]);
 
         for (sentence, copied) in SENTENCES.iter().zip([
             "WE SHOULD OPEN NIRI BEFORE THE MEETING TODAY",
@@ -1031,7 +1082,9 @@ mod tests {
             correct(&learned, &said, &said, copied);
         }
         assert_eq!(saved(&learned)[0].votes, 4);
-        assert_eq!(learned.boosted(), ["niri"]);
+        assert_eq!(names(&learned), ["Niri"]);
+        teach(&learned, "neary", "niri", 3);
+        assert_eq!(names(&learned), ["niri"]);
     }
 
     #[test]
@@ -1056,7 +1109,7 @@ mod tests {
         }
         let (_directory, learned) = fresh();
         teach(&learned, "clawed", "Claude", 3);
-        assert_eq!(learned.boosted(), ["Claude"]);
+        assert_eq!(names(&learned), ["Claude"]);
     }
 
     #[test]
@@ -1132,7 +1185,7 @@ mod tests {
         }
         let rule = ("grammar collection".into(), "grammar correction".into());
         assert_eq!(rules(&learned), [rule]);
-        assert!(learned.boosted().is_empty());
+        assert!(names(&learned).is_empty());
         for (text, wanted) in [
             (
                 "The Grammar collection works.",
@@ -1271,12 +1324,13 @@ mod tests {
     #[test]
     fn one_change_of_mind_keeps_a_learned_word_and_two_end_it() {
         let (_directory, learned) = fresh();
-        teach(&learned, "num pie", "NumPy", 3);
-        teach(&learned, "NumPy", "Numba", 1);
+        teach(&learned, "num pie", "NumPy", 2);
+        let said = "they moved the NumPy tests to another folder";
+        correct(&learned, said, said, &said.replace("NumPy", "Numba"));
         assert_eq!(rules(&learned).len(), 1);
-        let said = SENTENCES[1].replace("{}", "NumPy");
-        correct(&learned, &said, &said, &said.replace("NumPy", "Nimpy"));
-        assert!(rules(&learned).is_empty());
+        let said = "nobody told me that NumPy was out already";
+        correct(&learned, said, said, &said.replace("NumPy", "Nimpy"));
+        assert!(!names(&learned).contains(&"NumPy".into()));
         let said = "today we looked at num pie for an hour";
         correct(&learned, said, said, &said.replace("num pie", "NumPy"));
         assert_eq!(rules(&learned).len(), 1);
@@ -1340,23 +1394,22 @@ mod tests {
             blocked: false,
             heard: BTreeMap::new(),
         };
-        let mut terms: Vec<_> = (0..31).map(|index| term(index, 2)).collect();
-        terms.extend((0..201).map(|index| term(index + 100, 1)));
+        let mut terms: Vec<_> = (0..101).map(|index| term(index, 1)).collect();
+        terms.extend((0..201).map(|index| term(index + 200, 0)));
         trim(&mut terms);
-        assert_eq!(terms.len(), 230);
+        assert_eq!(terms.len(), 300);
         assert!(
             !terms
                 .iter()
-                .any(|term| ["word0", "word100"].contains(&&*term.word))
+                .any(|term| ["word0", "word200"].contains(&&*term.word))
         );
 
         let (directory, learned) = fresh();
         *lock(&learned.terms) = Some((0..12).map(|index| term(index, 2)).collect());
-        assert_eq!(learned.boosted().len(), BOOSTED_WORDS);
         learned
             .observe_on(90, "use word0 now", "Use word0 now.", None)
             .unwrap();
-        assert_eq!(learned.boosted()[0], "word0");
+        assert_eq!(names(&learned)[0], "word0");
         let saved_file = directory.path().join("learned.json");
         assert_eq!(
             std::os::unix::fs::PermissionsExt::mode(
@@ -1366,21 +1419,170 @@ mod tests {
         );
 
         let (_directory, learned) = fresh();
-        teach(&learned, "neerie", "niri", 1);
-        let said = SENTENCES[1].replace("{}", "neerie");
-        learned.observe_on(62, &said, &said, None).unwrap();
-        learned
-            .observe_on(62, "", "", Some(&SENTENCES[1].replace("{}", "niri")))
-            .unwrap();
+        for (day, text) in [
+            (1, "please improve the grammar collection before friday"),
+            (62, "we tested grammar collection on the new laptop"),
+        ] {
+            let fixed = text.replace("collection", "correction");
+            learned.observe_on(day, text, text, None).unwrap();
+            learned.observe_on(day, "", "", Some(&fixed)).unwrap();
+        }
         assert!(learned.active().is_empty());
+    }
 
+    #[test]
+    fn a_misheard_everyday_phrase_is_fixed_only_where_a_name_fits() {
+        for (said, name, text, wanted) in [
+            (
+                "moss hill",
+                "Mosshyl",
+                "Moss hill is slow today.",
+                "Mosshyl is slow today.",
+            ),
+            (
+                "moss hill",
+                "Mosshyl",
+                "We saw a moss hill there.",
+                "We saw a moss hill there.",
+            ),
+            (
+                "with us",
+                "Withas",
+                "I read it on with us.",
+                "I read it on Withas.",
+            ),
+            (
+                "with us",
+                "Withas",
+                "Come with us today.",
+                "Come with us today.",
+            ),
+            (
+                "with us",
+                "Withas",
+                "With us it works, and with us it lasts.",
+                "With us it works, and with us it lasts.",
+            ),
+            (
+                "with us",
+                "Withas",
+                "She is with us on the with us page.",
+                "She is with us on the Withas page.",
+            ),
+            (
+                "you plank",
+                "Uplank",
+                "Did you plank my you plank lamp?",
+                "Did you plank my Uplank lamp?",
+            ),
+        ] {
+            let (_directory, learned) = fresh();
+            teach(&learned, said, name, 2);
+            assert_eq!(clean(text, &Config::default(), &learned), wanted);
+            let noted = "come with us and see moss hill or you plank todai";
+            correct(&learned, noted, noted, &noted.replace("todai", "today"));
+            assert_eq!(rules(&learned).len(), usize::from(said != "moss hill"));
+        }
+    }
+
+    #[test]
+    fn joined_everyday_words_and_phrases_with_an_article_make_no_rule() {
+        for (said, wanted) in [
+            ("sign up", "signup"),
+            ("roll out", "rollout"),
+            ("a vast", "Avast"),
+        ] {
+            let (_directory, learned) = fresh();
+            teach(&learned, said, wanted, 3);
+            assert!(rules(&learned).is_empty());
+        }
         let (_directory, learned) = fresh();
-        teach(&learned, "neerie", "niri", 2);
-        let said = SENTENCES[2].replace("{}", "neerie");
-        learned.observe_on(90, &said, &said, None).unwrap();
-        learned
-            .observe_on(90, "", "", Some(&SENTENCES[2].replace("{}", "niri")))
-            .unwrap();
-        assert_eq!(saved(&learned)[0].heard["neerie"], 1);
+        teach(&learned, "drop box", "Dropbox", 3);
+        assert_eq!(rules(&learned).len(), 1);
+    }
+
+    #[test]
+    fn a_wrong_replacement_is_undone_anywhere_in_the_text() {
+        for text in [
+            "Sales force meets every single Monday.",
+            "Then sales force meets every Monday.",
+            "We told sales force about it.",
+            "Please send this to sales force.",
+        ] {
+            let (_directory, learned) = fresh();
+            teach(&learned, "sales force", "Salesforce", 2);
+            for text in ["The sales force met.", "My sales force met."] {
+                assert_eq!(clean(text, &Config::default(), &learned), text);
+            }
+            let pasted = clean(text, &Config::default(), &learned);
+            assert!(pasted.contains("Salesforce"));
+            correct(&learned, text, &pasted, text);
+            assert_eq!(clean(text, &Config::default(), &learned), text);
+        }
+        let (_directory, learned) = fresh();
+        teach(&learned, "graffana", "Grafana", 1);
+        let text = "Please call Gruffana tomorrow morning.";
+        let pasted = clean(text, &Config::default(), &learned);
+        assert!(pasted.contains("Grafana"));
+        correct(&learned, text, &pasted, text);
+        for (text, wanted) in [
+            (text, text),
+            ("Open graffana now.", "Open Grafana now."),
+            ("Open graffanna now.", "Open Grafana now."),
+        ] {
+            assert_eq!(clean(text, &Config::default(), &learned), wanted);
+        }
+    }
+
+    #[test]
+    fn a_name_is_learned_when_the_word_beside_it_is_corrected_too() {
+        for (said, wanted) in [
+            ("you brell lamb", "Ubrell lamp"),
+            ("lamb you brell", "lamp Ubrell"),
+            ("graffana bored", "Grafana board"),
+        ] {
+            let (_directory, learned) = fresh();
+            teach(&learned, said, wanted, 1);
+            assert_eq!(
+                names(&learned),
+                [wanted.replace("lamp", "").replace("board", "").trim()]
+            );
+        }
+    }
+
+    #[test]
+    fn a_learned_name_is_found_in_other_misheard_forms() {
+        let (_directory, learned) = fresh();
+        teach(&learned, "graffana", "Grafana", 1);
+        for (text, wanted) in [
+            ("Open Gruffana now.", "Open Grafana now."),
+            ("Open grafanna now.", "Open Grafana now."),
+            ("Open Grafana now.", "Open Grafana now."),
+            ("My grandma phoned.", "My grandma phoned."),
+            ("Go to grafana.io now.", "Go to grafana.io now."),
+            ("Open Grafana.py now.", "Open Grafana.py now."),
+            ("Set grafana-ui now.", "Set grafana-ui now."),
+            ("Open Gruffana's board.", "Open Gruffana's board."),
+        ] {
+            assert_eq!(clean(text, &Config::default(), &learned), wanted);
+        }
+        teach(&learned, "marina", "Marena", 1);
+        teach(&learned, "moreena", "Morena", 1);
+        teach(&learned, "cubectal", "kubectl", 1);
+        for (text, wanted) in [
+            ("Call Marena today.", "Call Marena today."),
+            ("Then run Cubectol now.", "Then run kubectl now."),
+        ] {
+            assert_eq!(clean(text, &Config::default(), &learned), wanted);
+        }
+        for (prompt, corrections) in [("Gruffana", ""), ("", "boss => Gruffana")] {
+            let values = Config {
+                prompt: prompt.into(),
+                corrections: corrections.into(),
+                ..Config::default()
+            };
+            let said = "Open Gruffana now.";
+            assert_eq!(clean(said, &values, &learned), said);
+        }
     }
 }

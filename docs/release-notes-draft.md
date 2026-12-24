@@ -23,7 +23,7 @@ Then quit Hype Flow with **Ctrl+Q** in its settings window and open it again.
 ## New
 
 - **Small grammar fixes.** “He don’t” becomes “He doesn’t”, and “I know your busy” becomes “I know you’re busy”. Everything runs on your computer. Grammar checking by [Proofbird](https://proofbird.app).
-- **Learns from your corrections.** Fix a wrong word in the text you dictated, then copy the text. After three times, Hype Flow fixes it for you. See or remove learned words under **Vocabulary**.
+- **Learns from your corrections.** Fix a wrong word in the text you dictated, then copy the text. Hype Flow then fixes many names for you, some after a second time. See or remove learned words under **Vocabulary**.
 - **Missing full stops.** When the full stop between two parts of a long dictation is missing, Hype Flow can add it.
 - **Stutters.** “it will it will be” becomes “it will be”.
 - **Simpler settings.** Clearer names, and rare options are now under **Advanced**.
