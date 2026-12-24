@@ -93,7 +93,7 @@ Setup downloads both models from the sherpa-onnx releases and checks them agains
 
 ## Punctuation model
 
-The speech worker uses [Edge-Punct-Casing](https://huggingface.co/frankyoujian/Edge-Punct-Casing), a small English punctuation model under the Apache License 2.0, to find a full stop or question mark that is missing between two pieces of a dictation. Setup downloads the [sherpa-onnx export](https://github.com/k2-fsa/sherpa-onnx/releases/tag/punctuation-models) with the speech model:
+The speech worker uses [Edge-Punct-Casing](https://huggingface.co/frankyoujian/Edge-Punct-Casing), a small English punctuation model under the Apache License 2.0, to find a full stop or question mark that is missing between two pieces of a dictation or at a clear pause inside one. Setup downloads the [sherpa-onnx export](https://github.com/k2-fsa/sherpa-onnx/releases/tag/punctuation-models) with the speech model:
 
 - Archive: `sherpa-onnx-online-punct-en-2024-08-06.tar.bz2`, 30,667,839 bytes.
 - SHA-256: `9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d`.

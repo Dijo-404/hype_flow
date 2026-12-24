@@ -446,7 +446,8 @@ counted before cleanup. Many references of the 152 clips have no punctuation:
 Of the 59 stops, 44 are sentence ends in the reference or the book, 4 stand where
 the book has a semicolon or a dash, 1 where it has a comma, and 10 could not be
 checked; 7 of those 10 read as right. In the readings, 38 of about 134 missing stops
-came back. A stop missing inside a piece or at the end of a dictation stays missing.
+came back. A stop missing at the end of a dictation stays missing. The next section is
+about stops missing inside a piece.
 A wrong stop also splits the sentence for the grammar check: in two clips the added
 stop led to “it were better” becoming “it was better” and “I never seen” becoming
 “I never saw”. The rule was measured with Unified only.
@@ -457,6 +458,47 @@ app peaks at up to about 1.02 GB; that sum was not measured. A run takes 10 ms o
 computer at several times its CPU capacity that was 27 ms at the median and 146 ms
 at p95. Most runs happen while you still speak. A dictation that follows one without
 a final mark can pay for one run that is then ignored.
+
+## Full stops inside a piece
+
+When someone talks on, the recognizer can write 40 or more words without a full stop.
+The punctuation model finds many of these sentence ends but also invents some, so the
+worker takes a stop from it only where all of this holds:
+
+- The stretch has at least 20 words without a sentence end, 8 of them before the place
+  and 3 after it. Words such as “um” do not count.
+- The pause before the next word is one of the two longest in the stretch. It lasts at
+  least 0.7 s before a linking word such as “so” or “now”, and 1.5 s before others.
+- The recognizer wrote no comma there, the word before can end a sentence (not “the” or
+  “is”), and the next word is not one such as “and”, “which” or “yeah”.
+
+Only the “.” or “?” and the capital of the next word are used. The stop is part of the
+text as first heard, so numbers, the grammar check and capitals treat it like the
+recognizer's own. Models without word times or without the punctuation model, and
+pieces that the worker splits again, keep their text.
+
+The limits were chosen on public meetings (AMI), earnings calls and readings with
+shortened pauses, whose references have punctuation. The last row was decoded after the
+limits were fixed, with speakers that are in no other row. The row above it had helped
+to choose the 1.5 s:
+
+| Set                              | Words  | Missing inside pieces | Added, right | Comma in the reference | No mark there |
+| -------------------------------- | ------ | --------------------- | ------------ | ---------------------- | ------------- |
+| Meetings, tuning                 | 80,379 | 2,174                 | 79           | 3                      | 6             |
+| Readings and calls, tuning       | 54,592 | 236                   | 1            | 1                      | 0             |
+| Meetings, new speakers, 1st look | 33,447 | 807                   | 24           | 7                      | 6             |
+| Meetings, unseen                 | 24,839 | 753                   | 17           | 2                      | 3             |
+
+On the unseen meetings that is about 6 right stops for each one where the reference has
+no mark, below the aim of 9, and 2% of the missing stops. The numbers are small. Lower
+pause limits found more stops but added wrong ones faster: without a clear pause, a
+sentence that runs into the next one stays as it was. On the 1,039 clips of the seven
+regular sets the rule added one stop, a right one, and no word changed.
+
+A model run took 9 ms at the median, 16 ms at p95 and 34 ms at most on a busy computer,
+and most pieces need none. In four runs each, in turn, the worker peaked at 818 to
+827 MiB with the change and 819 to 821 MiB without it. The rule was measured with
+Unified only.
 
 ## Repeated phrases and cut-off words
 

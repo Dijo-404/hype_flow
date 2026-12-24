@@ -466,6 +466,11 @@
     "output": "I think so. Let me check."
   },
   {
+    "input": "It is on the second floor um. So it is quiet.",
+    "settings": {},
+    "output": "It is on the second floor. So it is quiet."
+  },
+  {
     "input": "Um. Let me check.",
     "settings": {},
     "output": "Let me check."

@@ -153,7 +153,7 @@ pub fn provider(values: &Config) -> String {
     }
 }
 
-pub const NATIVE_VERSION: &str = "17";
+pub const NATIVE_VERSION: &str = "18";
 const TOKENIZER_REVISION: &str = "7a16ff98b72e5b0beba6f182a5357c704d977b15";
 const TOKENIZER_SHA256: &str = "07d4e5a63840a53ab2d4d106d2874768143fb3fbdd47938b3910d2da05bfb0a9";
 const AUDIO_MODELS: &[(&str, &str, &str)] = &[
