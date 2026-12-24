@@ -242,7 +242,6 @@ devtools
 dhanush
 dhcp
 dhruv
-dijo
 dilip
 dimitri
 dinesh

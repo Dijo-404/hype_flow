@@ -226,7 +226,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
     );
     let original = fs::read_to_string(&config)?;
     let include = format!("include {}", serde_json::to_string(path_string(&target)?)?);
-    let included = original.contains(&include);
+    let included = original
+        .lines()
+        .any(|line| line.trim_start().starts_with(&include));
     // Replacing a symlinked config would detach it from the user's dotfiles.
     ensure!(
         included || !fs::symlink_metadata(&config)?.file_type().is_symlink(),

@@ -254,6 +254,11 @@ fn exercise_services(root: &Path) {
     );
     wait_for(&clipboard, "previous");
 
+    executable(
+        &bin.join("wtype"),
+        r#"case "$*" in *Return) exit 1 ;; esac
+        (sleep 0.2; cat "$HOME/clipboard" >> "$HOME/read-late") > /dev/null 2>&1 &"#,
+    );
     output::deliver(
         "first rapid paste",
         Some(&firefox),
@@ -263,16 +268,27 @@ fn exercise_services(root: &Path) {
         || false,
     )
     .unwrap();
-    output::deliver(
-        "second rapid paste",
-        Some(&firefox),
-        true,
-        false,
-        false,
-        || false,
-    )
-    .unwrap();
+    assert_eq!(
+        output::deliver(
+            "second rapid paste",
+            Some(&firefox),
+            true,
+            false,
+            true,
+            || false,
+        )
+        .unwrap(),
+        "Pasted"
+    );
     output::finish_pending();
+    assert_eq!(
+        fs::read_to_string(root.join("read-late")).unwrap(),
+        "first rapid pastesecond rapid paste"
+    );
+    executable(
+        &bin.join("wtype"),
+        r#"printf '%s\n' "$*" >> "$HOME/typing""#,
+    );
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "previous");
     fs::remove_file(root.join("spawned")).unwrap();
     output::deliver("checked once", Some(&firefox), true, false, false, || false).unwrap();
@@ -643,7 +659,8 @@ fn exercise_services(root: &Path) {
     );
     assert_eq!(fs::read_to_string(&config).unwrap(), "broken {\n");
     assert!(!bindings.exists());
-    fs::write(&config, "include \"keys.kdl\"\n").unwrap();
+    let disabled = format!("// include {:?}\ninclude \"keys.kdl\"\n", bindings);
+    fs::write(&config, disabled).unwrap();
     fs::write(
         niri.join("keys.kdl"),
         "binds { Alt+Space { spawn \"test\"; }; }\n",
@@ -673,7 +690,7 @@ fn exercise_services(root: &Path) {
     assert_eq!(
         fs::read_to_string(&config)
             .unwrap()
-            .matches("hype-flow.kdl")
+            .matches(&format!("\ninclude {bindings:?}"))
             .count(),
         1
     );

@@ -47,6 +47,7 @@ const MODEL_BYTES: u64 = 663_043_117;
 const PUBLISHED_ENCODER_BYTES: u64 = 654_040_552;
 const RUNTIME_ROOM: u64 = 150_000_000;
 const STAGE_PREFIX: &str = ".setup-";
+const PUBLIC_STAGE_PREFIX: &str = ".parakeet-";
 const ACTIVATING: &str = "activating";
 const LOW_MEMORY_BYTES: u64 = 136_490_421;
 const LOW_MEMORY_NAME: &str = "parakeet-110m-en-int8";
@@ -608,13 +609,10 @@ fn fresh_install_room(specification: &ModelSpec, vnni: bool, cached: u64) -> u64
     specification.bytes_on(vnni) + unpacked + archive.saturating_sub(cached)
 }
 
-fn remove_interrupted_setups(root: &Path) -> Result<()> {
+fn remove_interrupted_setups(root: &Path, prefix: &str) -> Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
-        if entry
-            .file_name()
-            .as_bytes()
-            .starts_with(STAGE_PREFIX.as_bytes())
+        if entry.file_name().as_bytes().starts_with(prefix.as_bytes())
             && !exists(&entry.path().join(ACTIVATING))?
         {
             let _ = fs::remove_dir_all(entry.path());
@@ -830,7 +828,7 @@ fn install_from(
     fetch: impl Fn(&str, &Path, &str) -> Result<()>,
     progress: &impl Fn(&str),
 ) -> Result<(String, String)> {
-    remove_interrupted_setups(root)?;
+    remove_interrupted_setups(root, STAGE_PREFIX)?;
     let models = root.join("models");
     let downloads = root.join("downloads");
     let model_archive = downloads.join(format!("{}.tar.bz2", specification.name));
@@ -974,13 +972,14 @@ fn install_from(
     if !reuse_model {
         targets.push((model, model_target));
     }
-    File::create_new(stage.path().join(ACTIVATING))?;
     let staged = File::open(stage.path())?;
     // Flush staged files first so a power loss cannot leave empty files active.
     if unsafe { libc::syncfs(staged.as_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error()).context("Could not flush staged speech files");
     }
+    File::create_new(stage.path().join(ACTIVATING))?;
     activate(stage, &targets)?;
+    let _ = remove_interrupted_setups(root, PUBLIC_STAGE_PREFIX);
     let previous = models.join(format!("{}.previous", specification.name));
     if (outdated || previous.join(rebuild::WEIGHTS).is_file()) && !previous.is_symlink() {
         for name in [rebuild::MODEL, rebuild::WEIGHTS] {
@@ -1396,6 +1395,8 @@ mod tests {
         fs::create_dir_all(interrupted.join("model")).unwrap();
         fs::create_dir(&saved).unwrap();
         fs::write(saved.join(ACTIVATING), "").unwrap();
+        let public = root.path().join(".parakeet-interrupted");
+        fs::create_dir(&public).unwrap();
         let previous = model.with_file_name(format!("{}.previous", specification.name));
         fs::create_dir(&previous).unwrap();
         for name in [rebuild::MODEL, rebuild::WEIGHTS, "tokens.txt"] {
@@ -1414,7 +1415,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&own).unwrap(), "own");
         assert!(!session.is_symlink());
         assert_eq!(fs::read_to_string(&session).unwrap(), SESSION);
-        assert!(!interrupted.exists() && saved.exists());
+        assert!(!interrupted.exists() && saved.exists() && !public.exists());
         assert!(!previous.join(rebuild::MODEL).exists());
         assert!(!previous.join(rebuild::WEIGHTS).exists());
         assert!(previous.join("tokens.txt").exists());

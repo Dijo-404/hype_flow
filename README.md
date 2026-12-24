@@ -33,7 +33,7 @@ Hype Flow is a native Linux dictation app for niri. Press a shortcut, speak, and
 ### Features
 
 - **Dictate without leaving your app.** The recording capsule keeps focus on your text field. Click it to finish or right-click to cancel.
-- **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the speech and punctuation models take about 671 MB on disk, and the grammar model about 114 MB more. The whole app peaks at about 1 GB of memory while it transcribes. On other CPUs the speech worker alone peaked at about 1.2 GB, measured without the grammar model. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 135 MB on disk, and their worker peaked at about 480 MB, also without the grammar model.
+- **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the speech and punctuation models take about 671 MB on disk, and the grammar model about 114 MB more. The whole app peaks at about 1 GB of memory while it transcribes. On other CPUs the speech worker alone peaked at about 1.2 GB, measured without the grammar model. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 140 to 145 MB on disk, and their worker peaked at about 480 MB, also without the grammar model.
 - **Keep your preferred spellings.** Add vocabulary and exact text corrections, filter filler words, and copy the original recognition result whenever you need it.
 - **Work with longer dictation.** Capture up to five minutes. Hype Flow prefers pauses when splitting audio and decodes completed pieces while you speak. When a full stop is missing between two pieces, it adds one if a small punctuation model agrees.
 - **Choose what stays on disk.** Audio stays in memory by default. Enable history or recovery to keep recent recordings for retry.
@@ -114,7 +114,7 @@ Settings, model downloads, backups, and recordings remain in the locations liste
 3. Press **Alt+Space** again to transcribe and paste. Press **Super+Ctrl+Escape** to cancel.
 4. Press **Alt+Space** again right away for the next sentence, even while the last one is still being written. Each text goes to its own window, in the order you spoke.
 
-Setup verifies the model and native runtime before activation. On CPUs with AVX-VNNI or AVX-512 VNNI, it also rebuilds the model's encoder locally, which makes decoding faster and lowers memory use. The app then downloads the grammar model (440 MB) in the background; dictation works without it. Running `--setup` again upgrades an older install. An install with the 4-bit encoder of earlier builds downloads the 501 MB model again. Its old files stay on disk until the download passes its check, but dictation is off until setup finishes, because this version needs the new speech worker. You can also download the model under **Speech model** and add bindings with **Shortcuts → Set up niri**.
+Setup verifies the model and native runtime before activation. On CPUs with AVX-VNNI or AVX-512 VNNI, it also rebuilds the model's encoder locally, which makes decoding faster and lowers memory use. The app then downloads the grammar model (440 MB) in the background; dictation works without it. Running `--setup` again upgrades an older install. Dictation is off until setup finishes, because this version needs the new speech worker. You can also download the model under **Speech model** and add bindings with **Shortcuts → Set up niri**.
 
 ## Usage
 

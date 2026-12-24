@@ -32,6 +32,7 @@ fn private_directory(path: &Path) -> Result<()> {
 fn state_home() -> PathBuf {
     env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .unwrap_or_else(|| env::home_dir().unwrap_or_default().join(".local/state"))
 }
 
@@ -285,5 +286,7 @@ mod tests {
         clear().unwrap();
         assert!(last("failed").is_err());
         assert!(link.symlink_metadata().is_ok());
+        unsafe { env::set_var("XDG_STATE_HOME", "relative") };
+        assert!(state_home().is_absolute());
     }
 }

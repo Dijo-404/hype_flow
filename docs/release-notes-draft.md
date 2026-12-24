@@ -15,7 +15,7 @@ make install
 Then quit Hype Flow with **Ctrl+Q** in its settings window and open it again.
 
 - This version needs the new speech worker. Dictation is off until setup finishes and you reopen Hype Flow.
-- Most installs keep their speech model. An install with the 4-bit encoder of earlier test builds downloads 501 MB again.
+- Setup keeps or upgrades the speech model you have, without downloading it again.
 - Hype Flow downloads a grammar model (440 MB) once, in the background. To avoid this, add `fix_grammar = false` to `config.toml` before you start it.
 - `max_piece_seconds` now goes up to 30. A higher number in your `config.toml` counts as 30.
 - Your saved settings stay as they are. Settings that are new in this version, such as grammar fixes and learned words, start switched on.

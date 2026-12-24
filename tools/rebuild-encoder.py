@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env -S uv run --with numpy --with onnx --script
 """Write the recipe that setup uses to rebuild the published Unified encoder for VNNI CPUs.
 
 usage: rebuild-encoder.py <published encoder> <signed encoder> <float encoder> <new folder> <recipe.bz2>

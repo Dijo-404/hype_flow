@@ -153,7 +153,11 @@
   },
   {
     "input": "φͅfoo fooͅ foo_1 foo² foo١ foo–bar foo-bar",
-    "settings": { "remove_repetitions": false, "corrections": "foo => replaced", "fuzzy_vocabulary": false },
+    "settings": {
+      "remove_repetitions": false,
+      "corrections": "foo => replaced",
+      "fuzzy_vocabulary": false
+    },
     "output": "φͅreplaced replacedͅ foo_1 foo² foo١ replaced–bar foo-bar"
   },
   {
@@ -379,7 +383,11 @@
   },
   {
     "input": "ask Claude question mark",
-    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true, "spoken_commands": true },
+    "settings": {
+      "prompt": "Claude",
+      "fuzzy_vocabulary": true,
+      "spoken_commands": true
+    },
     "output": "Ask Claude?"
   },
   {

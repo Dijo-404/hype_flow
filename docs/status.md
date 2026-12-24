@@ -6,7 +6,7 @@ Updated: 2026-12-23. This records the implementation of
 remain intact; this document distinguishes implemented code, evidence, open gates
 and work that still needs a representative corpus or a separate product change.
 
-Verification uses staged builds and isolated desktop sessions. The live installation is unchanged.
+Verification uses staged builds and isolated desktop sessions.
 
 ## Implemented
 
@@ -332,14 +332,14 @@ denoising setting enabled.
 `fix_grammar` is on by default. It uses proofbird/gector-bert-en 2.5.0 with the
 rules in `src/grammar.rs`. These results come from the speech worker's own edits:
 
-| Text                                        | Result                       |
-| ------------------------------------------- | ---------------------------- |
-| 178 held-out sentences with mistakes        | 118 fully corrected          |
-| 255 held-out correct sentences              | none changed                 |
-| 120 tricky correct sentences                | none changed                 |
-| 128 sentences such as “the team are”        | 4 changed                    |
-| 1,319 public transcripts (28,322 words)     | 9 changed, 1 known wrong     |
-| 791 correct sentences aimed at weak spots   | 16 changed                   |
+| Text                                      | Result                   |
+| ----------------------------------------- | ------------------------ |
+| 178 held-out sentences with mistakes      | 118 fully corrected      |
+| 255 held-out correct sentences            | none changed             |
+| 120 tricky correct sentences              | none changed             |
+| 128 sentences such as “the team are”      | 4 changed                |
+| 1,319 public transcripts (28,322 words)   | 9 changed, 1 known wrong |
+| 791 correct sentences aimed at weak spots | 16 changed               |
 
 The sentences with mistakes were written for this test. The previous model and
 rules corrected 46 of the same 178. The last row is not an everyday error rate,
@@ -391,7 +391,7 @@ that change. Naming the dimensions in the encoder graph and loading the grammar
 model in parallel then cut it from 2.3 to 3.1 s to 1.6 to 2.1 s, again in five
 interleaved runs each. All of it comes from a busy computer.
 
-The timings come from the 4-bit encoder that this one replaced: on a computer at
+The timings come from an unpublished 4-bit encoder that this one replaced: on a computer at
 several times its CPU capacity, the check took 24 ms at the median, 55 ms at p95
 and 77 ms at most, the same as the previous model. It does not start a sentence
 that it expects to finish later than about 100 ms after the check began, and it
@@ -469,21 +469,21 @@ broke. `blank_penalty` from 0.2 to 1.0 traded dropped words for invented ones.
 
 ## Follow-through against both plans
 
-| Plan           | Reference | Follow-through                                                                                                                                                                                                                                                          |
-| -------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Step 0, A8     | 9         | Prepared 1,400 public clips, 200 per set, with pinned revision and fixed seed. Added speed, MP3 and Opus transforms, per-set macro WER, confidence counts and a sweep runner. Personal recordings require a supplied corpus.                                            |
-| A1, A3, A4     | 1, 10, 11 | Conservative fuzzy matching and echo filter, plus opt-in confidence gating. Added a reference-hotword sanity gate and keyword/control sweeps. Keep boosting opt-in until it improves recall on representative jargon without hurting controls.                          |
-| A2, L1, M1, M4 | 6, 12     | Bounded pieces release audio after decode. Cancellation discards queued pieces. Typed results preserve total input duration, including skipped silent chunks. Real microphone contention and allocator peak comparisons remain hardware measurements.                   |
-| A5, A6, L3     | 2, 11     | Capped gain and one energy-gated retry, both on by default. The retry cut Whisper errors from 267 to 248 on 72 very soft clips and wrote nothing on 20 clips of silence or noise. The harness compares gain, VAD, denoise, thread count, blank penalty, beam paths, piece length and model-local ORT options. Production defaults require larger paired comparisons.                       |
-| A7             | 13        | Number formatting, on by default. Every number follows one rule; prose number words and protected spans stay.                                                                                                                                                             |
-| A8             | 9         | Exact invariance remains available and reports punctuation differences. `--word-invariance` separately checks normalized word sequences while recording exact-format differences.                                                                                       |
-| L2             | 15        | Tested the fallback and held-modifier behavior. Live modifier polling needs readable keyboard devices.                                                                                                                                                                  |
-| M2, M3         | 20        | Added shorter idle unload options and checksum-pinned Parakeet 110M exports. Both use 80 features and greedy decoding. CTC was the first-run default until Unified returned.                                                                                            |
-| A9             | 10        | Parse word confidence and remap timestamps to source audio. A word without native duration data ends at the next token.                                                                                                                                                 |
-| —              | 8, 19     | Opt-in private spool, crash recovery, failed recordings and history. Retry copies the result. Retain 20 WAVs per collection. Deletion is explicit, and recovery resumes safely after a crash during WAV promotion.                                                      |
-| A9             | 14, 16    | Added opt-in spoken punctuation, bounded restarts and filler capitalization. Exact whole-utterance commands preserve literal phrases within ordinary speech.                                                                                                            |
-| —              | 18        | Hold mode generates native press/release bindings and validates them before saving. Installed niri 26.04 rejects those bindings, so existing shortcuts stay active. Evdev support remains open. The test account has no readable evdev event devices for verification.  |
-| A9             | 17        | Learning from edits depends on reliable AT-SPI text access. The local accessibility bus advertised an address but refused connections.                                                                                                                                  |
-| M5, A9         | 5, 20–24  | Worker allocator trimming ships. Global allocator changes, alternative GPU/NPU engines, sherpa 2.x, LLM cleanup, personalized fine-tuning, batch decoding and per-stream hotwords remain experiments. The documents condition these on evidence or label them optional. |
+| Plan           | Reference | Follow-through                                                                                                                                                                                                                                                                                                                                                       |
+| -------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Step 0, A8     | 9         | Prepared 1,400 public clips, 200 per set, with pinned revision and fixed seed. Added speed, MP3 and Opus transforms, per-set macro WER, confidence counts and a sweep runner. Personal recordings require a supplied corpus.                                                                                                                                         |
+| A1, A3, A4     | 1, 10, 11 | Conservative fuzzy matching and echo filter, plus opt-in confidence gating. Added a reference-hotword sanity gate and keyword/control sweeps. Keep boosting opt-in until it improves recall on representative jargon without hurting controls.                                                                                                                       |
+| A2, L1, M1, M4 | 6, 12     | Bounded pieces release audio after decode. Cancellation discards queued pieces. Typed results preserve total input duration, including skipped silent chunks. Real microphone contention and allocator peak comparisons remain hardware measurements.                                                                                                                |
+| A5, A6, L3     | 2, 11     | Capped gain and one energy-gated retry, both on by default. The retry cut Whisper errors from 267 to 248 on 72 very soft clips and wrote nothing on 20 clips of silence or noise. The harness compares gain, VAD, denoise, thread count, blank penalty, beam paths, piece length and model-local ORT options. Production defaults require larger paired comparisons. |
+| A7             | 13        | Number formatting, on by default. Every number follows one rule; prose number words and protected spans stay.                                                                                                                                                                                                                                                        |
+| A8             | 9         | Exact invariance remains available and reports punctuation differences. `--word-invariance` separately checks normalized word sequences while recording exact-format differences.                                                                                                                                                                                    |
+| L2             | 15        | Tested the fallback and held-modifier behavior. Live modifier polling needs readable keyboard devices.                                                                                                                                                                                                                                                               |
+| M2, M3         | 20        | Added shorter idle unload options and checksum-pinned Parakeet 110M exports. Both use 80 features and greedy decoding. CTC was the first-run default until Unified returned.                                                                                                                                                                                         |
+| A9             | 10        | Parse word confidence and remap timestamps to source audio. A word without native duration data ends at the next token.                                                                                                                                                                                                                                              |
+| —              | 8, 19     | Opt-in private spool, crash recovery, failed recordings and history. Retry copies the result. Retain 20 WAVs per collection. Deletion is explicit, and recovery resumes safely after a crash during WAV promotion.                                                                                                                                                   |
+| A9             | 14, 16    | Added opt-in spoken punctuation, bounded restarts and filler capitalization. Exact whole-utterance commands preserve literal phrases within ordinary speech.                                                                                                                                                                                                         |
+| —              | 18        | Hold mode generates native press/release bindings and validates them before saving. Installed niri 26.04 rejects those bindings, so existing shortcuts stay active. Evdev support remains open. The test account has no readable evdev event devices for verification.                                                                                               |
+| A9             | 17        | Learns from corrected text that you copy, without accessibility access. Accuracy in real use has not been measured.                                                                                                                                                                                                                                                  |
+| M5, A9         | 5, 20–24  | Worker allocator trimming ships. Global allocator changes, alternative GPU/NPU engines, sherpa 2.x, LLM cleanup, personalized fine-tuning, batch decoding and per-stream hotwords remain experiments. The documents condition these on evidence or label them optional.                                                                                              |
 
 See [eval-results/README.md](eval-results/README.md) for repeatable commands and measurement details.

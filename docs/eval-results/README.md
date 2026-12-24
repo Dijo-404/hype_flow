@@ -38,7 +38,7 @@ scoring are outside processing-time measurements.
 Prepare datasets outside the repository:
 
 ```sh
-uv run tools/prepare-eval.py public --out ~/.cache/hype-flow-eval/public
+uv run --with pyarrow --with soundfile --with numpy --with soxr tools/prepare-eval.py public --out ~/.cache/hype-flow-eval/public
 python3 tools/prepare-eval.py augment --manifest /external/manifest.jsonl --out /external/augmented
 python3 tools/prepare-eval.py media --manifest /external/manifest.jsonl --out /external/media
 python3 tools/prepare-eval.py long --manifest /external/manifest.jsonl --out /external/long
@@ -53,7 +53,7 @@ Hugging Face dataset is pinned to immutable revision
 40-character commit SHA. Metadata records revision and seed. Cached shards and
 WAVs are namespaced by revision. Preserve the manifest and shards to reproduce a corpus.
 Public preparation requires optional `pyarrow`, `numpy`, `soundfile` and `soxr`;
-`uv run` installs them for that script only. Other corpus commands use the
+the `uv run` command above installs them for that script only. Other corpus commands use the
 standard library. Augmentation adds deterministic 0–5 second boundary silence
 and Gaussian noise at 0/5/10/15 dB SNR. Long-form stitching retains complete
 reference clips, so durations meet or exceed 60/120/180 seconds. Checkpoints
@@ -121,7 +121,7 @@ manifest and worker. It scored 8.06% Whisper WER at 256 ms p95 and 474 MB peak
 worker RSS after normalizing digital leading silence.
 
 The Unified encoder that setup now builds (see [third-party.md](../third-party.md)) replaces
-a 4-bit one. With gain and vocabulary fixes on, Whisper errors went from 408 to 398 on 350
+a 4-bit one from an unpublished test build. With gain and vocabulary fixes on, Whisper errors went from 408 to 398 on 350
 public clips (7,198 words), from 539 to 532 on 260 clips with room noise (5,078 words), and
 from 255 to 248 on 72 clips made very quiet (1,261 words). Read these as no loss, not as a
 proven gain. A review on 834 clips (the same 260 and 72, another 350 public clips, and 152

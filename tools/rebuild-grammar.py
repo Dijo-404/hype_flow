@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env -S uv run --with numpy --with onnx --with onnxruntime==1.32.0 --script
 """Write the recipe that setup uses to build the INT8 grammar model from the published float model.
 
 usage: rebuild-grammar.py <published model.onnx> <new model.int8.onnx> <recipe.bz2>

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Prepare reproducible public, augmented, long-form and no-keyword evaluation sets.
 
-Use ``uv run tools/prepare-eval.py public --out ~/.cache/hype-flow-eval`` for
-public data. Other commands use only Python's standard library. Audio stays in
+Public data needs pyarrow, soundfile, numpy and soxr; docs/eval-results/README.md
+has the ``uv run`` command. Other commands use only Python's standard library. Audio stays in
 an external output directory; never commit personal speech or raw transcripts.
 The media command additionally requires the ffmpeg executable.
 """

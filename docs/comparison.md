@@ -2,7 +2,7 @@
 
 ## Today, next to Wispr Flow
 
-Checked on 2026-12-24 against Hype Flow commit `b1a7aa3`. The Wispr Flow column repeats
+Checked on 2026-12-24. The Wispr Flow column repeats
 what its own pages say. We did not run Wispr Flow, so accuracy, delay and its memory
 use are not compared.
 

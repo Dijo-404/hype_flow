@@ -15,7 +15,7 @@ jobs:
       - name: Install GTK and layer shell build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwayland-dev wayland-protocols meson ninja-build pkg-config python3
+          sudo apt-get install -y libgtk-4-dev libwayland-dev wayland-protocols meson ninja-build pkg-config python3 bubblewrap
       - uses: actions/checkout@v4
         with:
           repository: wmww/gtk4-layer-shell

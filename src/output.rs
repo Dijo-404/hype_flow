@@ -48,6 +48,7 @@ const TERMINALS: &[&str] = &[
     "stterm",
 ];
 const RESTORE_DELAY: Duration = Duration::from_secs(3);
+const PASTE_READ: Duration = Duration::from_millis(500);
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(3);
 const RELEASE_MINIMUM: Duration = Duration::from_millis(50);
 const RELEASE_FALLBACK: Duration = Duration::from_millis(180);
@@ -57,6 +58,7 @@ struct Selection {
     generation: u64,
     pending: Option<Pending>,
     own: Vec<u8>,
+    pasted: Option<Instant>,
 }
 
 struct Pending {
@@ -69,11 +71,13 @@ static SELECTION: Mutex<Selection> = Mutex::new(Selection {
     generation: 0,
     pending: None,
     own: Vec::new(),
+    pasted: None,
 });
 static PRIMARY: Mutex<Selection> = Mutex::new(Selection {
     generation: 0,
     pending: None,
     own: Vec::new(),
+    pasted: None,
 });
 static RESTORERS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
@@ -303,6 +307,7 @@ fn restore_after_paste(
     selection: &mut Selection,
     primary: bool,
 ) {
+    selection.pasted = Some(Instant::now());
     let Some(previous) = previous else { return };
     let generation = selection.generation;
     selection.pending = Some(Pending {
@@ -520,6 +525,9 @@ pub fn deliver_guarded_until(
         transcript.push(' ');
     }
     let mut selection = SELECTION.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(pasted) = selection.pasted {
+        thread::sleep(PASTE_READ.saturating_sub(pasted.elapsed()));
+    }
     ensure!(!cancelled(), "Clipboard delivery cancelled");
     let previous = replace_selection(&transcript, false, paste, &mut selection)?;
     *copied = previous.as_ref().and_then(Clipboard::copied_text);
@@ -602,8 +610,7 @@ pub fn deliver_guarded_until(
     let submitted = if press_enter && !terminal {
         thread::sleep(Duration::from_millis(50));
         if settle().is_ok() && id.is_some_and(same_focus) && !cancelled() {
-            type_keys(&["-k", "Return"], &cancelled)?;
-            true
+            type_keys(&["-k", "Return"], &cancelled).is_ok()
         } else {
             false
         }
