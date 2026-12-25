@@ -80,19 +80,12 @@ for all hardware or speech. The model accounts for most loaded memory. A small
 public smoke corpus does not measure accuracy for the owner's own voice, and
 the latency benchmark uses synthetic capture rather than a physical microphone.
 
-### Evidence files
+### Checkpoint
 
-Development evidence is under `.migration/`: `final-check.log`,
-`desktop-integration.log`, five UI captures, `model-activation-inside.log`,
-`installation.log`, `microphone.log`, `idle-unload.json`, `benchmarks.json`,
-`benchmark-report.md`, and the core/runtime/services/final source-review reports.
 The Rust executable was installed and started successfully with the existing
 C worker. Saved configuration bytes were unchanged and the application reported
-`idle / Ready`; `phase1-live.json` records the checkpoint. Normal shutdown of
-the previous application cleared its session-only transcript files, as before.
-
-The private baseline source snapshot and phase-1 release binaries remain there
-for rollback and comparison; this directory is ignored by git.
+`idle / Ready`. Normal shutdown of the previous application cleared its
+session-only transcript files, as before.
 
 ## Phase 2: Rust speech worker
 
@@ -168,32 +161,10 @@ Its worker SHA-256 matched the measured release binary, and its backend log
 confirmed active bubblewrap network isolation. Saved configuration bytes and
 any existing session recovery files were preserved across this cutover.
 The shipped application, evaluator and recognizer are native executables;
-Python remains only as the retained development oracle and rollback source.
+Python remained only as the development oracle and rollback source.
 
-On this installation, the phase-1 backup directory is
-`~/.local/share/hype-flow/rollback/phase1-rust/`. It contains:
-
-- `0-hype-flow`, `1-hype-flow-evaluate`: verified phase-1 Rust executables.
-- `2-recognizer`, `3-recognizer.version`: the C worker and its version marker.
-- `4-dev.hype.Flow.desktop`, `5-libgtk4-layer-shell.so.0`: prior desktop entry
-  and private GTK layer-shell library.
-
-To return to phase 1, quit the app through its `quit` action, restore both the
-phase-1 app and C worker with their matching marker, then restart in background.
-Restore the evaluator, desktop entry and private library to their corresponding
-installed paths if reverting the complete installation. Keep the runtime's
-`lib/` directory with the worker. Do not pair the phase-2 app's version check
-with the old marker. The original Python launcher is separately retained at
-`~/.local/share/hype-flow/rollback/hype-flow`; its source and installed modules
-remain available. Model files and preferences need no rollback.
-
-Development evidence includes `.migration/worker-completion-check.log`,
-`worker-final-release.log`, `worker-final-review.md`, `worker-desktop.log`,
-`worker-installation.log`, `worker-model-activation.log`,
-`worker-balanced/worker-comparison.json`, `phase2-benchmark/`,
-`worker-idle-unload.json`, `abi-layout.json`, `bindings-regenerate.log`, and
-`phase2-live.json`. The private source snapshot and phase-1 binaries remain
-available alongside these ignored development artifacts.
+The phase-1 backup and the development evidence were deleted on 2026-12-25. The
+Python application and the C worker remain in Git at the revision named above.
 
 ## Verification before committing
 

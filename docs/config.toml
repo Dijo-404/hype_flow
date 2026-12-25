@@ -51,7 +51,7 @@ filter_words = true
 blocked_words = "um, uh, erm, umm, uhh"
 # Optional removal of adjacent repeated words, of repeated small-word phrases
 # ("it will it will be"), and of cut-off starts ("th the").
-# Legitimate doubles (had, that, very, no, yes, ha, so) remain unchanged.
+# Common doubles such as "had had", "very very" and "no no" remain unchanged.
 remove_repetitions = true
 # General > Last dictation > As first heard recovers recognition before text cleanup.
 

@@ -1,6 +1,6 @@
 # Release notes (draft)
 
-Changes since commit `f29b319`. Not published.
+Changes since commit `f29b319`. They are in `main`, but no release has been published yet.
 
 ## Before you update
 
@@ -26,11 +26,12 @@ Then quit Hype Flow with **Ctrl+Q** in its settings window and open it again.
 
 - **Small grammar fixes.** “He don’t” becomes “He doesn’t”, and “I know your busy” becomes “I know you’re busy”. Everything runs on your computer. Grammar checking by [Proofbird](https://proofbird.app).
 - **Learns from your corrections.** Fix a wrong word in the text you dictated, then copy the text. Hype Flow then fixes many names for you, some after a second time. See or remove learned words under **Vocabulary**.
+- **Single words.** A word from your list that you say on its own is written once, no longer doubled or dropped. If it keeps mishearing one, teach it under **Vocabulary → Single words**.
 - **Missing full stops.** When the full stop is missing between two parts of a long dictation, or at a clear pause in a long stretch without one, Hype Flow can add it.
 - **No wait between dictations.** Start the next dictation while the last one is still being written. The texts are pasted in the order you spoke them, each into its own window.
 - **Paste again.** `gapplication action dev.hype.Flow paste-last` pastes the last text into the focused window. You can bind it to a key.
 - **Stutters.** “it will it will be” becomes “it will be”.
-- **New settings window.** A calm dark design with its own fonts, clearer names, and everything about your words on the **Vocabulary** page. Corrections apply at once and are listed there. Closing the window saves your changes. Rare options are under **Advanced**.
+- **New settings window.** A calm dark design with its own fonts, a new logo, clearer names, and everything about your words on the **Vocabulary** page. Corrections apply at once and are listed there. Closing the window saves your changes. Rare options are under **Advanced**.
 - **Clearer messages.** A problem now shows at the top of the window with its next step, and messages that ask you to do something stay longer.
 
 ## Better
@@ -40,6 +41,9 @@ Then quit Hype Flow with **Ctrl+Q** in its settings window and open it again.
 - **Last words.** Recording goes on for up to 0.15 seconds when you stop in the middle of a word.
 - **Soft speech.** A key click or cough no longer keeps a soft voice from being made louder, and missed soft speech gets a second try.
 - **Failures.** If the microphone or the recognizer stops, Hype Flow tries to keep what you said and tells you when a recording ended early.
+- **Fewer wrong names.** When a word from your list fits the sound poorly, Hype Flow listens again without the list. It also writes fewer names on near-silent sound.
+- **Right window.** Text goes to the window where you pressed the shortcut, and **Press Enter after pasting** waits until the text has arrived.
+- **Repair.** **Repair the speech model** now replaces a damaged model instead of reusing it.
 - **Clipboard.** Your old clipboard comes back after 3 seconds, so a slow app no longer pastes the wrong text. Pictures and copied files come back too. A copied password is cleared instead.
 
 ## New defaults
