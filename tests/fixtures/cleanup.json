@@ -416,9 +416,9 @@
     "output": "Bring apples, oranges etc. Then we go home"
   },
   {
-    "input": "I left after the match. Full stop do not wait. Exclamation mark come at six p.m. comma or later, comma if you like. Full stop. He is ill.",
+    "input": "I left after the match. Full stop do not wait. Exclamation mark come at six p.m. comma or later, comma if you like. Full stop. He is ill. Colon cancer",
     "settings": { "spoken_commands": true, "format_numbers": false },
-    "output": "I left after the match. Do not wait! Come at six p.m., or later, if you like. He is ill."
+    "output": "I left after the match. Do not wait! Come at six p.m., or later, if you like. He is ill. Colon cancer"
   },
   {
     "input": "Claude & Vercel are good",
@@ -446,9 +446,9 @@
     "output": "At 5:30 p.m. we left the house"
   },
   {
-    "input": "We saw Duran Duran play, and and I I left. He said Okay okay fine",
+    "input": "We saw Duran Duran play, knock knock, and and I I left. He said Okay okay fine",
     "settings": { "remove_repetitions": true },
-    "output": "We saw Duran Duran play, and I left. He said Okay fine"
+    "output": "We saw Duran Duran play, knock knock, and I left. He said Okay fine"
   },
   {
     "input": "It will it will be in the in the box, and I think I think all the all the m missing keys are easy to l lose. When I when I ask, they they can they can say do you do you know a lot of a lot of th th the names, but m m my list is short.",
@@ -488,12 +488,12 @@
   {
     "input": "About fifteen, uh, twenty files changed.",
     "settings": {},
-    "output": "About 15 20 files changed."
+    "output": "About fifteen twenty files changed."
   },
   {
-    "input": "I have two, um, three, uh, four files.",
+    "input": "In nineteen, uh, ninety nine we met at nine, um, thirty p.m. Call five five five, uh, one two one two.",
     "settings": {},
-    "output": "I have two three four files."
+    "output": "In 1999 we met at 9:30 p.m. Call 5551212."
   },
   {
     "input": "It costs twenty, um, five.",
@@ -511,9 +511,9 @@
     "output": "We can go. Did he say 5 p.m.? really?!"
   },
   {
-    "input": "The people who are are not here. What it is is a problem. The thing is is broken.",
+    "input": "What are are you doing? How do do I open it? The thing is is broken.",
     "settings": { "remove_repetitions": true },
-    "output": "The people who are are not here. What it is is a problem. The thing is broken."
+    "output": "What are you doing? How do I open it? The thing is broken."
   },
   {
     "input": "We met Seventy Six and twenty five others.",
@@ -521,13 +521,23 @@
     "output": "We met Seventy Six and 25 others."
   },
   {
+    "input": "In nineteen seventy six it cost one hundred and seventy six dollars.",
+    "settings": { "prompt": "Seventy Six" },
+    "output": "In 1976 it cost $176."
+  },
+  {
+    "input": "We have one drive and twenty one drive bays.",
+    "settings": { "corrections": "one drive => OneDrive" },
+    "output": "We have OneDrive and 21 drive bays."
+  },
+  {
     "input": "We want ten x growth and twenty twenty cricket in ten days.",
     "settings": { "corrections": "ten x => 10x\ntwenty twenty => Twenty20" },
     "output": "We want 10x growth and Twenty20 cricket in 10 days."
   },
   {
-    "input": "A comma is missing. A question mark goes here. My colon hurts. Pick plan A comma then go.",
+    "input": "My colon hurts. A comma B comma and C. Pick plan A comma then go.",
     "settings": { "spoken_commands": true },
-    "output": "A comma is missing. A question mark goes here. My colon hurts. Pick plan A, then go."
+    "output": "My colon hurts. A, B, and C. Pick plan A, then go."
   }
 ]

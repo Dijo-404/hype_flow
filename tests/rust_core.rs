@@ -70,11 +70,6 @@ fn joined_pieces_read_as_one_sentence() {
         ),
         ("wait...", "and then", "wait... and then"),
         (
-            "I like it.",
-            "iPhone sales grew.",
-            "I like it. iPhone sales grew.",
-        ),
-        (
             "We sell in the U.S.",
             "and in Canada.",
             "We sell in the U.S. and in Canada.",

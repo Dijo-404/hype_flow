@@ -28,7 +28,9 @@ pub(crate) fn function_word(word: &str) -> bool {
     FUNCTION_WORDS.contains(&word) || JOINING_WORDS.contains(&word)
 }
 
-const LEGITIMATE_DOUBLES: &[&str] = &["had", "that", "very", "no", "yes", "ha", "so", "bye"];
+const LEGITIMATE_DOUBLES: &[&str] = &[
+    "had", "that", "very", "no", "yes", "ha", "so", "bye", "knock", "win",
+];
 
 pub(crate) fn legitimate_double(word: &str) -> bool {
     LEGITIMATE_DOUBLES.contains(&word)

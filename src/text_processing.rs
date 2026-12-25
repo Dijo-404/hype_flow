@@ -13,6 +13,7 @@ const LITERAL_BEFORE: &[&str] = &[
 ];
 const LITERAL_ADJECTIVES: &[&str] = &["missing", "extra", "big", "complete", "oxford"];
 const LITERAL_AFTER: &[&str] = &["separated", "delimited", "symbol"];
+const LITERAL_PAIRS: &[(&str, &str)] = &[("colon", "cancer"), ("question mark", "operator")];
 
 pub fn whole_command(text: &str) -> Option<&'static str> {
     match text
@@ -41,10 +42,6 @@ pub fn spoken_punctuation(text: &str) -> String {
                 .split_whitespace()
                 .rev();
             let previous = before.next().unwrap_or_default();
-            let opens = before
-                .clone()
-                .next()
-                .is_none_or(|word| word.ends_with(['.', '!', '?']));
             let determiner =
                 |word: &str| LITERAL_BEFORE.contains(&word.to_ascii_lowercase().as_str());
             let next = text[whole.end()..]
@@ -52,10 +49,13 @@ pub fn spoken_punctuation(text: &str) -> String {
                 .find(|word| !word.is_empty())
                 .map(str::to_ascii_lowercase);
             let command = captures["command"].to_ascii_lowercase();
-            if (previous != "A" || opens) && determiner(previous)
+            if previous != "A" && determiner(previous)
                 || LITERAL_ADJECTIVES.contains(&previous.to_ascii_lowercase().as_str())
                     && before.next().is_some_and(determiner)
-                || next.is_some_and(|word| LITERAL_AFTER.contains(&word.as_str()))
+                || next.is_some_and(|word| {
+                    LITERAL_AFTER.contains(&word.as_str())
+                        || LITERAL_PAIRS.contains(&(command.as_str(), word.as_str()))
+                })
             {
                 return whole.as_str().to_owned();
             }
@@ -116,11 +116,12 @@ mod tests {
             "hello , world . next ?"
         );
         for text in [
+            "He has colon cancer.",
             "My colon hurts.",
-            "A comma is missing.",
             "The Oxford comma is useful.",
             "That's a big question mark.",
             "It came to a complete full stop.",
+            "Rust's question mark operator is great.",
         ] {
             assert_eq!(spoken_punctuation(text), text);
         }

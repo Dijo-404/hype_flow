@@ -63,7 +63,7 @@ const CLAUSE_OPENERS: &str = "what whatever who whoever which whichever that if 
 const BEFORE_NAMES: &str = "on in to from with by at for about of over through into via using under without between like a an the my your our their";
 const FUNCTION_WORDS: &str = "and or his her its this that these those it i you he she we they me us him them up out off down what who how why when where if so not no be been let is are was were do does did has have had can could will would should";
 const BEFORE_NOUNS: &str = "a an any some no very so too more most less";
-pub(crate) const DETERMINERS: &str = "the my your our their his her its this that these those";
+const DETERMINERS: &str = "the my your our their his her its this that these those";
 const QUESTION_WORDS: &str = "what how which whose where who";
 static HORIZONTAL_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").unwrap());
 static NOISE_TAGS: LazyLock<Regex> = LazyLock::new(|| {
@@ -577,11 +577,7 @@ fn remove_repetitions(
                     .iter()
                     .any(|start| again.starts_with(start))
                 || listed(CLAUSE_OPENERS, 1)
-                || listed(QUESTION_WORDS, 4))
-            || matches!(
-                first_word.as_str(),
-                "is" | "are" | "was" | "were" | "do" | "does" | "did"
-            ) && listed(QUESTION_WORDS, 4);
+                || listed(QUESTION_WORDS, 4));
         let saved = vocabulary
             .iter()
             .any(|(term, _)| term == first_word.as_str());
@@ -786,6 +782,15 @@ pub fn process_with_confidence(
         if values.spoken_commands {
             text = crate::text_processing::spoken_punctuation(&text);
         }
+        let number = |word: Option<&str>| {
+            word.is_some_and(|word| {
+                crate::itn::number_words().contains(
+                    word.trim_matches(|character: char| !character.is_alphanumeric())
+                        .to_lowercase()
+                        .as_str(),
+                )
+            })
+        };
         if values.format_numbers
             && let Some(filters) = &filters
         {
@@ -793,11 +798,8 @@ pub fn process_with_confidence(
             let mut end = 0;
             for matched in filters.find_iter(&text) {
                 let matched = matched?;
-                let left = text[..matched.start()].split_whitespace().next_back();
-                let right = text[matched.end()..].split_whitespace().next();
-                if left
-                    .zip(right)
-                    .is_some_and(|(left, right)| crate::itn::one_number([left, right]))
+                if number(text[..matched.start()].split_whitespace().next_back())
+                    && number(text[matched.end()..].split_whitespace().next())
                     && !preserve(matched.as_str())
                 {
                     kept.push_str(&text[end..matched.start()]);
@@ -814,6 +816,15 @@ pub fn process_with_confidence(
             let mut end = 0;
             for matched in spelled.iter().flat_map(|spelled| spelled.find_iter(&text)) {
                 let matched = matched?;
+                let mut before = text[..matched.start()].split_whitespace().rev();
+                let mut after = text[matched.end()..].split_whitespace();
+                let mut inside = matched.as_str().split_whitespace();
+                if number(inside.clone().next())
+                    && number(before.find(|word| !matches!(*word, "and" | "point")))
+                    || number(inside.next_back()) && number(after.find(|word| *word != "point"))
+                {
+                    continue;
+                }
                 written.push_str(&crate::itn::apply(&text[end..matched.start()]));
                 written.push_str(matched.as_str());
                 end = matched.end();

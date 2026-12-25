@@ -155,7 +155,6 @@ impl Transcription {
                 && !open.ends_with('.')
                 && !ABBREVIATION.is_match(open)
                 && other.text.starts_with(char::is_lowercase)
-                && !first.contains(char::is_uppercase)
             {
                 self.text.pop();
             } else if !self.text.ends_with(['.', '!', '?'])
