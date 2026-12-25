@@ -789,9 +789,10 @@ impl AppState {
         }
         let tx = self.tx.clone();
         let variant = self.values.model_variant.clone();
+        let again = setup::assets_ready(&self.values) && setup::managed(&self.values);
         thread::spawn(move || {
             let progress = tx.clone();
-            let result = setup::install_variant(&variant, move |message| {
+            let result = setup::install_variant(&variant, again, move |message| {
                 let _ = progress.send_blocking(Event::Progress(message.to_string()));
             });
             let _ = tx.send_blocking(Event::Downloaded(variant, result));

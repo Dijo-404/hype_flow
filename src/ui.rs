@@ -1575,7 +1575,7 @@ impl Home {
         let (title, detail, action) = if managed {
             (
                 "Repair the speech model",
-                "Installs it again. Try this if dictation keeps failing.",
+                "Downloads and installs it again. Try this if dictation keeps failing.",
                 "Repair",
             )
         } else {

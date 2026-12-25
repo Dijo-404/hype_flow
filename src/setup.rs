@@ -761,7 +761,7 @@ pub fn ensure_installed(values: &Config) -> Result<()> {
     );
     let terminal = io::stdout().is_terminal();
     let clear = if terminal { "\x1b[K" } else { "" };
-    install_variant(&values.model_variant, |message| {
+    install_variant(&values.model_variant, false, |message| {
         if !message.starts_with("Downloading… ") {
             println!("{clear}{message}");
         } else if terminal {
@@ -790,7 +790,11 @@ fn client() -> Result<Client> {
         .build()?)
 }
 
-pub fn install_variant(variant: &str, progress: impl Fn(&str)) -> Result<(String, String)> {
+pub fn install_variant(
+    variant: &str,
+    again: bool,
+    progress: impl Fn(&str),
+) -> Result<(String, String)> {
     let specification = model_spec(variant)?;
     ensure!(
         cfg!(all(target_arch = "x86_64", target_os = "linux")),
@@ -809,6 +813,7 @@ pub fn install_variant(variant: &str, progress: impl Fn(&str)) -> Result<(String
         &root,
         &specification,
         &shipped_worker,
+        again,
         |url, path, expected| download(&client, url, path, expected, &progress),
         &progress,
     )
@@ -818,6 +823,7 @@ fn install_from(
     root: &Path,
     specification: &ModelSpec,
     shipped_worker: &Path,
+    again: bool,
     fetch: impl Fn(&str, &Path, &str) -> Result<()>,
     progress: &impl Fn(&str),
 ) -> Result<(String, String)> {
@@ -831,9 +837,9 @@ fn install_from(
     if rebuilds && !model_installed(&model_target, specification) {
         let _ = rebuild::renew_graph(&model_target, stage.path());
     }
-    let reuse_model = model_installed(&model_target, specification);
+    let reuse_model = !again && model_installed(&model_target, specification);
     let outdated = wrong_encoder_for_cpu(&model_target, specification, rebuild::supported());
-    let upgrades = rebuilds && outdated;
+    let upgrades = !again && rebuilds && outdated;
     let room = if reuse_model {
         0
     } else if upgrades {
@@ -881,7 +887,7 @@ fn install_from(
     let punctuation = models.join(PUNCTUATION_NAME);
     let punctuation_archive = downloads.join(PUNCTUATION_ARCHIVE);
     let mut targets = Vec::new();
-    if !punctuation_ready(&punctuation) {
+    if again || !punctuation_ready(&punctuation) {
         fetch(
             &format!(
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/{PUNCTUATION_ARCHIVE}"
@@ -972,7 +978,7 @@ fn install_from(
     activate(stage, &targets)?;
     let _ = remove_interrupted_setups(root, PUBLIC_STAGE_PREFIX);
     let previous = models.join(format!("{}.previous", specification.name));
-    if (outdated || previous.join(rebuild::WEIGHTS).is_file()) && !previous.is_symlink() {
+    if (again || outdated || previous.join(rebuild::WEIGHTS).is_file()) && !previous.is_symlink() {
         for name in [rebuild::MODEL, rebuild::WEIGHTS] {
             let _ = fs::remove_file(previous.join(name));
         }
@@ -1192,6 +1198,7 @@ mod tests {
             root.path(),
             &specification,
             &worker,
+            false,
             |_, _, _| Ok(()),
             &|_| {},
         )
@@ -1286,6 +1293,7 @@ mod tests {
             root.path(),
             &specification,
             Path::new("unused"),
+            false,
             |_, _, _| bail!("Download started"),
             &|_| {},
         )
@@ -1393,6 +1401,7 @@ mod tests {
             root.path(),
             &specification,
             &worker,
+            false,
             |_, _, _| Ok(()),
             &|_| {},
         )
@@ -1456,6 +1465,7 @@ mod tests {
             root.path(),
             &specification,
             &worker,
+            false,
             |url, _, _| {
                 ensure!(
                     !url.ends_with(specification.archive) && !url.ends_with(PUNCTUATION_ARCHIVE),
@@ -1494,6 +1504,57 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_replaces_damaged_files_of_the_right_size() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        write_archive(
+            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+            &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
+        );
+        let specification = ModelSpec {
+            bytes: 4,
+            ..model_spec("low-memory").unwrap()
+        };
+        let model = root.path().join("models").join(specification.name);
+        let punctuation = punctuation_dir(&model);
+        let damaged = [
+            (&model, specification.files),
+            (&punctuation, PUNCTUATION_FILES),
+        ];
+        for (folder, names) in damaged {
+            fs::create_dir_all(folder).unwrap();
+            for name in names {
+                fs::write(folder.join(name), b"?").unwrap();
+            }
+        }
+        let worker = root.path().join("shipped-worker");
+        build_probe_worker(&worker);
+        let install = |again| {
+            write_punctuation_archive(&downloads);
+            let names = specification.files.iter();
+            write_archive(
+                &downloads.join(format!("{}.tar.bz2", specification.name)),
+                &names
+                    .map(|name| format!("model/{name}"))
+                    .collect::<Vec<_>>(),
+            );
+            let fetch = |_: &str, _: &Path, _: &str| Ok(());
+            install_from(root.path(), &specification, &worker, again, fetch, &|_| {}).unwrap();
+            damaged.map(|(folder, names)| {
+                let mut files = names
+                    .iter()
+                    .map(|name| fs::read(folder.join(name)).unwrap());
+                files.any(|content| content == b"?")
+            })
+        };
+        assert_eq!(install(false), [true, true]);
+        assert_eq!(install(true), [false, false]);
+        let previous = model.with_file_name(format!("{}.previous", specification.name));
+        assert!(!previous.join(rebuild::MODEL).exists());
+    }
+
+    #[test]
     fn failed_upgrade_keeps_the_working_model() {
         let root = tempfile::tempdir().unwrap();
         let downloads = root.path().join("downloads");
@@ -1527,6 +1588,7 @@ mod tests {
             root.path(),
             &specification,
             &worker,
+            false,
             |url, _, _| {
                 ensure!(!url.ends_with(specification.archive), "offline");
                 Ok(())
@@ -1563,6 +1625,7 @@ mod tests {
             root.path(),
             &specification,
             &worker,
+            false,
             |url, _, _| {
                 ensure!(!url.ends_with(specification.archive), "Download");
                 Ok(())

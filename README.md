@@ -80,7 +80,7 @@ make install
 ~/.local/bin/hype-flow --setup
 ```
 
-Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Setup reuses a compatible model, optimizes an older copy without downloading it again, and preserves saved shortcuts. Use **Advanced → Repair the speech model** to refresh the managed worker, or pick a different model under **Speech model**.
+Quit the running app with **Ctrl+Q** in its settings window, then reopen it. Setup reuses a compatible model, optimizes an older copy without downloading it again, and preserves saved shortcuts. Use **Advanced → Repair the speech model** to download the model and the worker again, or pick a different model under **Speech model**.
 
 After an update from a version without grammar fixes, Hype Flow turns them on. It downloads 440 MB once in the background, as on a new install. To avoid this, add `fix_grammar = false` to `config.toml` before you start it.
 
@@ -299,7 +299,7 @@ Confirm that the niri config exists and that the shortcuts are free. If the erro
 
 <br />
 
-Open **Speech model** and select **Update** or **Download**. If dictation still fails, use **Advanced → Repair the speech model**. Setup reuses a verified archive when it can. For a model or worker configured at a custom path, repair it in place or switch to a managed profile.
+Open **Speech model** and select **Update** or **Download**. If dictation still fails, use **Advanced → Repair the speech model**. It downloads the model again. For a model or worker configured at a custom path, repair it in place or switch to a managed profile.
 
 </details>
 
