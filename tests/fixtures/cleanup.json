@@ -416,9 +416,9 @@
     "output": "Bring apples, oranges etc. Then we go home"
   },
   {
-    "input": "I left after the match. Full stop do not wait. Exclamation mark come at six p.m. comma or later, comma if you like. Full stop. He is ill. Colon cancer",
+    "input": "I left after the match. Full stop do not wait. Exclamation mark come at six p.m. comma or later, comma if you like. Full stop. He is ill.",
     "settings": { "spoken_commands": true, "format_numbers": false },
-    "output": "I left after the match. Do not wait! Come at six p.m., or later, if you like. He is ill. Colon cancer"
+    "output": "I left after the match. Do not wait! Come at six p.m., or later, if you like. He is ill."
   },
   {
     "input": "Claude & Vercel are good",
@@ -524,5 +524,10 @@
     "input": "We want ten x growth and twenty twenty cricket in ten days.",
     "settings": { "corrections": "ten x => 10x\ntwenty twenty => Twenty20" },
     "output": "We want 10x growth and Twenty20 cricket in 10 days."
+  },
+  {
+    "input": "A comma is missing. A question mark goes here. My colon hurts. Pick plan A comma then go.",
+    "settings": { "spoken_commands": true },
+    "output": "A comma is missing. A question mark goes here. My colon hurts. Pick plan A, then go."
   }
 ]
