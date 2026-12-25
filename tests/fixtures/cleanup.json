@@ -484,5 +484,20 @@
     "input": "I called a friend. We moved to the cloud a year ago.",
     "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
     "output": "I called a friend. We moved to the cloud a year ago."
+  },
+  {
+    "input": "About fifteen, uh, twenty files changed.",
+    "settings": {},
+    "output": "About 15 20 files changed."
+  },
+  {
+    "input": "I have two, um, three, uh, four files.",
+    "settings": {},
+    "output": "I have two three four files."
+  },
+  {
+    "input": "It costs twenty, um, five.",
+    "settings": {},
+    "output": "It costs 25."
   }
 ]

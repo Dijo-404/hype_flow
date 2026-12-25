@@ -13,6 +13,21 @@ const YEAR_BEFORE: &[&str] = &[
     "in", "by", "since", "before", "after", "until", "during", "early", "late",
 ];
 
+const MONTHS: &[&str] = &[
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
 const UNITS: &[&str] = &[
     "second",
     "seconds",
@@ -202,6 +217,13 @@ fn cardinal(run: &[String]) -> Option<u64> {
     Some(total + group)
 }
 
+pub(crate) fn one_number(words: [&str; 2]) -> bool {
+    let run = words.map(|word| normalize_word(word).trim_end_matches('.').to_string());
+    run.iter()
+        .all(|word| number_words().contains(word.as_str()))
+        && cardinal(&run).is_some()
+}
+
 fn parts(run: &[String]) -> Option<Vec<u64>> {
     let mut parts: Vec<u64> = Vec::new();
     for w in run {
@@ -352,16 +374,25 @@ fn digits(sentence: &str) -> String {
         }
         let said = parts(run).filter(|_| !unit(i));
         let year = || {
-            let amount = matches!(before(start, 1), "cost" | "costs" | "paid" | "pay")
-                || at(i) == "people" && open(i - 1) && !YEAR_BEFORE.contains(&before(start, 1));
+            let previous = before(start, 1);
+            let ends = i == words.len() || !open(i - 1);
+            let amount = matches!(previous, "cost" | "costs" | "paid" | "pay")
+                || at(i) == "people" && !ends && !YEAR_BEFORE.contains(&previous);
+            let dated = ends
+                || YEAR_BEFORE.contains(&previous)
+                || MONTHS.contains(&previous)
+                || matches!(previous, "of" | "the");
             let p = said.as_ref().filter(|p| p.len() == 2 && !amount)?;
-            ((13..=21).contains(&p[0]) && p[1] >= 10).then(|| vec![(run.len(), p[0] * 100 + p[1])])
+            ((13..=21).contains(&p[0]) && p[1] >= 10 && (dated || matches!(p[0], 19 | 20)))
+                .then(|| vec![(run.len(), p[0] * 100 + p[1])])
         };
         let meridiem = open(i - 1)
             && (matches!(at(i), "am" | "pm" | "a.m" | "p.m")
                 || matches!(at(i), "a" | "p") && at(i + 1) == "m");
-        let restated_range =
-            open(i - 1) && matches!(at(i), "to" | "or") && is_number(i + 1) && !is_number(i + 2);
+        let restated_range = open(i - 1)
+            && matches!(at(i), "to" | "or" | "and")
+            && is_number(i + 1)
+            && !is_number(i + 2);
         let text = match parts(run).as_deref() {
             Some([hour @ 1..=12, minute @ 10..=59]) if meridiem => Some(format!("{hour}:{minute}")),
             Some(p) if p.len() >= 3 && p.iter().all(|v| *v < 10) && !unit(i) && !restated_range => {
@@ -423,11 +454,23 @@ fn digits(sentence: &str) -> String {
                     continue;
                 }
                 if let Some((_, ending)) = ORDINALS.iter().find(|(word, _)| *word == at(end)) {
+                    let previous = before(count.start, 1);
+                    if words[end].0 != "-"
+                        && at(end + 1) != "of"
+                        && !MONTHS.contains(&previous)
+                        && !crate::cleanup::DETERMINERS
+                            .split(' ')
+                            .any(|word| word == previous)
+                    {
+                        continue;
+                    }
                     count.text = format!("{}{ending}", value / 10);
                     count.end += 1;
                 }
             }
-            let pronoun = PRONOUN_BEFORE_ONE.contains(&before(count.start, 1)) || at(end) == "of";
+            let pronoun = PRONOUN_BEFORE_ONE.contains(&before(count.start, 1))
+                || at(end) == "of"
+                || at(end) == "and" && before(count.start, 1) != "between";
             if value == 1 && pronoun && !unit(end) {
                 continue;
             }
@@ -511,7 +554,7 @@ fn signs(text: &str) -> String {
             r"(\d)(?: ?%| per ?cent\b)".to_string(),
             format!(r"(?i)(^|[^\w$.])({number}) (to|or) ({number} dollars?\b)"),
             format!(r"(?i)(\bbetween )({number}) (and) ({number} dollars?\b)"),
-            format!(r"(?i)(^|[^\w$.])({number}) dollars?\b(?: and (\d\d?) cents?\b)?"),
+            format!(r"(?i)(^|[^\w$.])({number}) dollars?\b((?: and)? (\d\d?) cents?\b)?"),
             r"(?i)\b(\d{1,2})\.(\d{2})(\s*[ap]\.?\s?m\b)".to_string(),
             r"(?i)(\d) ?([ap])(?:\.\s?| )?m\b\.?".to_string(),
         ]
@@ -524,9 +567,13 @@ fn signs(text: &str) -> String {
     let text = range.replace_all(&text, "$1$$$2 $3 $4");
     let text = between.replace_all(&text, "$1$$$2 $3 $4");
     let text = dollars.replace_all(&text, |found: &regex::Captures| {
-        let cents = found
-            .get(3)
-            .map_or(String::new(), |c| format!(".{:0>2}", c.as_str()));
+        let cents = found.get(3).map_or(String::new(), |said| {
+            if found[2].contains([' ', '.']) {
+                said.as_str().to_owned()
+            } else {
+                format!(".{:0>2}", &found[4])
+            }
+        });
         format!("{}${}{cents}", &found[1], &found[2])
     });
     let text = clock.replace_all(&text, "$1:$2$3");
@@ -694,6 +741,12 @@ mod tests {
             "lands at seven oh five p.m.",
             "It happened in nineteen oh five.",
             "more than four three four to five words",
+            "Read chapters two three four and five tonight.",
+            "I saw maybe fifteen twenty cars outside.",
+            "She is eighteen nineteen now.",
+            "We leave at eighteen thirty today.",
+            "We use thirty third party libraries in this app.",
+            "There were twenty first graders.",
         ] {
             assert_eq!(apply(s), s, "must not merge: {s}");
         }
@@ -708,7 +761,31 @@ mod tests {
                 "1200 people waited",
             ),
             ("twenty five dollars and fifty cents", "$25.50"),
+            ("five dollars fifty cents", "$5.50"),
+            (
+                "five million dollars and fifty cents",
+                "$5 million and 50 cents",
+            ),
+            (
+                "two point five dollars and fifty cents",
+                "$2.5 and 50 cents",
+            ),
             ("twenty five hundred dollars", "$2500"),
+            (
+                "born in March eighteen twelve in Kent",
+                "born in March 1812 in Kent",
+            ),
+            ("the thirty first car", "the 31st car"),
+            (
+                "on december thirty first we left",
+                "on december 31st we left",
+            ),
+            ("thirty-first in line", "31st in line"),
+            (
+                "I will take the blue one and ten red ones.",
+                "I will take the blue one and 10 red ones.",
+            ),
+            ("between one and ten files", "between 1 and 10 files"),
             ("It took two to three hours.", "It took 2 to 3 hours."),
             (
                 "It costs between five and ten dollars.",

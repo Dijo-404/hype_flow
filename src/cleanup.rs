@@ -63,7 +63,7 @@ const CLAUSE_OPENERS: &str = "what whatever who whoever which whichever that if 
 const BEFORE_NAMES: &str = "on in to from with by at for about of over through into via using under without between like a an the my your our their";
 const FUNCTION_WORDS: &str = "and or his her its this that these those it i you he she we they me us him them up out off down what who how why when where if so not no be been let is are was were do does did has have had can could will would should";
 const BEFORE_NOUNS: &str = "a an any some no very so too more most less";
-const DETERMINERS: &str = "the my your our their his her its this that these those";
+pub(crate) const DETERMINERS: &str = "the my your our their his her its this that these those";
 const QUESTION_WORDS: &str = "what how which whose where who";
 static HORIZONTAL_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").unwrap());
 static NOISE_TAGS: LazyLock<Regex> = LazyLock::new(|| {
@@ -773,21 +773,15 @@ pub fn process_with_confidence(
         if values.format_numbers
             && let Some(filters) = &filters
         {
-            let number = |word: Option<&str>| {
-                word.is_some_and(|word| {
-                    crate::itn::number_words().contains(
-                        word.trim_matches(|character: char| !character.is_alphanumeric())
-                            .to_lowercase()
-                            .as_str(),
-                    )
-                })
-            };
             let mut kept = String::with_capacity(text.len());
             let mut end = 0;
             for matched in filters.find_iter(&text) {
                 let matched = matched?;
-                if number(text[..matched.start()].split_whitespace().next_back())
-                    && number(text[matched.end()..].split_whitespace().next())
+                let left = text[..matched.start()].split_whitespace().next_back();
+                let right = text[matched.end()..].split_whitespace().next();
+                if left
+                    .zip(right)
+                    .is_some_and(|(left, right)| crate::itn::one_number([left, right]))
                     && !preserve(matched.as_str())
                 {
                     kept.push_str(&text[end..matched.start()]);
