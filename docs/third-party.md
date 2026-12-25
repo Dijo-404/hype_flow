@@ -20,6 +20,7 @@ Hype Flow is published as source code only. Setup and the app download the model
 | SCOWL word list                            | In the binary                                                          | SCOWL terms               | [english_words.LICENSE](../assets/english_words.LICENSE)                                                        |
 | Common-word list                           | In the binary                                                          | MIT                       | [common_words.LICENSE](../assets/common_words.LICENSE)                                                          |
 | Code from OpenWhispr, Handy and Voxtype    | In the binary                                                          | MIT                       | [openwhispr.txt](licenses/openwhispr.txt), [handy.txt](licenses/handy.txt), [voxtype.txt](licenses/voxtype.txt) |
+| DM Sans and Montserrat, the fonts          | In the binary                                                          | SIL OFL 1.1               | [dm-sans.txt](licenses/dm-sans.txt), [montserrat.txt](licenses/montserrat.txt)                                  |
 | Whisper English normalizer                 | In the evaluator only                                                  | MIT                       | [LICENSE](../tools/normalizers/LICENSE)                                                                         |
 | GTK4 Layer Shell                           | `make install` copies the library from your system                     | MIT                       | [gtk4-layer-shell.txt](licenses/gtk4-layer-shell.txt)                                                           |
 
@@ -41,7 +42,7 @@ The optional similar-word matching in `src/cleanup.rs` started as a port of Hand
 
 Linux paste routing also follows `src/helpers/clipboard.js` at the reference commit above: VS Code and Cursor use Shift+Insert with the transcript available in both clipboard selections. Hype Flow restores each selection independently and retains its cancellation and focus checks. This route also covers VSCodium.
 
-The settings window adapts `src/index.css`, `ControlPanelSidebar.tsx`, and `ui/SettingsSection.tsx`: sidebar navigation, charcoal surfaces, blue accents, and compact panels. It uses installed Noto Sans rather than the proprietary brand fonts.
+The settings window adapts `src/index.css`, `ControlPanelSidebar.tsx`, and `ui/SettingsSection.tsx`: sidebar navigation, dark surfaces, and grouped panels. The colours, sizes and fonts are its own.
 
 OpenWhispr's MIT license: [licenses/openwhispr.txt](licenses/openwhispr.txt).
 
@@ -111,6 +112,28 @@ The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onn
 - `RULES` in `src/grammar.rs` is the fixed list of allowed edits, each with its confidence limit and guards.
 
 The author asks for a visible credit, which the setting and the README carry. Its training text includes Wikipedia (© Wikipedia contributors, CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR) and European Parliament proceedings, as the [model page](https://huggingface.co/proofbird/gector-bert-en) states. The upstream notice is kept in [licenses/gector-bert-en.txt](licenses/gector-bert-en.txt). The Apache License 2.0 text is in [licenses/sherpa-onnx.txt](licenses/sherpa-onnx.txt).
+
+## Fonts
+
+The settings window and the floating bar use two fonts under the [SIL Open Font License 1.1](https://openfontlicense.org), taken from the [google/fonts](https://github.com/google/fonts) repository. `src/ui/style.rs` hands them to fontconfig for the running app only. Nothing is installed, and letters they lack come from the system fonts.
+
+| Font                                                               | Version | Source file, SHA-256                                               | Shipped file, SHA-256                                              |
+| ------------------------------------------------------------------ | ------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| [DM Sans](https://github.com/googlefonts/dm-fonts), for all text   | 4.004   | `8cd08d97e89c24d0aa92edd2f0f4c8ee6195eee9b7c9f154865a58b02f0c1c0d` | `17850575a870ba37a2c8cfef26106818d7ad79fb029650838ef76157d1a3fe60` |
+| [Montserrat](https://github.com/JulietaUla/Montserrat), for titles | 9.000   | `0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7` | `4ebfbecb54758dc37d6a01f7a6bace3d5ff74c7a900a30606921917f92312b1a` |
+
+The shipped files in `assets/fonts` are smaller: DM Sans keeps the weights 400 to 500 at optical size 14, Montserrat keeps the weight 400, and both keep Latin, Latin Extended, punctuation, currency signs and arrows. Neither licence names a Reserved Font Name, so the changed files keep their names. With fontTools:
+
+```sh
+letters="U+0020-007E,U+00A0-024F,U+0259,U+02BB-02BC,U+02C6-02DD,U+1E00-1EFF,U+2000-206F,U+20A0-20BF,U+2122,U+2190-2199,U+2212,U+FB01-FB02,U+FFFD"
+fonttools varLib.instancer DMSans.ttf opsz=14 wght=400:500 -o dm.ttf
+fonttools varLib.instancer Montserrat.ttf wght=400 -o mo.ttf
+for font in dm mo; do
+    pyftsubset $font.ttf --unicodes="$letters" --layout-features=kern,mark,mkmk,ccmp,locl --no-hinting --name-IDs='*'
+done
+```
+
+Ship [dm-sans.txt](licenses/dm-sans.txt) and [montserrat.txt](licenses/montserrat.txt) with the fonts or the binary.
 
 ## Handy and earlier Whisper backend
 
