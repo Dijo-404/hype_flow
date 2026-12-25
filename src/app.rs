@@ -999,8 +999,10 @@ impl AppState {
                 let pasted = matches!(&result, Ok(message) if message.starts_with("Pasted"));
                 if !pasted && self.session.occupied() {
                     self.unpasted = true;
-                    let error = result.map_or_else(|error| error, anyhow::Error::msg);
-                    self.fail(EARLIER_UNPASTED, &error);
+                    if self.values.paste || result.is_err() {
+                        let error = result.map_or_else(|error| error, anyhow::Error::msg);
+                        self.fail(EARLIER_UNPASTED, &error);
+                    }
                 } else {
                     self.delivered(result);
                 }
