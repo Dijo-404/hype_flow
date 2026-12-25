@@ -518,7 +518,6 @@ mod tests {
             words: vec![hype_flow::backend::WordConfidence {
                 text: "Shunade".into(),
                 min_log_probability: -0.1,
-                ..Default::default()
             }],
             ..Default::default()
         };

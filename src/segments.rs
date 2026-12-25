@@ -15,16 +15,15 @@ fn leading_silence(pcm: &[u8]) -> usize {
         * 2
 }
 
-pub(crate) fn ctc_preroll(pcm: &[u8]) -> (Cow<'_, [u8]>, isize) {
+pub(crate) fn ctc_preroll(pcm: &[u8]) -> Cow<'_, [u8]> {
     let silence = leading_silence(pcm);
-    let offset = silence as isize - CTC_PREROLL as isize;
-    if offset >= 0 {
-        return (Cow::Borrowed(&pcm[offset as usize..]), offset);
+    if let Some(offset) = silence.checked_sub(CTC_PREROLL) {
+        return Cow::Borrowed(&pcm[offset..]);
     }
-    let mut padded = Vec::with_capacity(pcm.len() + offset.unsigned_abs());
+    let mut padded = Vec::with_capacity(pcm.len() + CTC_PREROLL - silence);
     padded.resize(CTC_PREROLL, 0);
     padded.extend_from_slice(&pcm[silence..]);
-    (Cow::Owned(padded), offset)
+    Cow::Owned(padded)
 }
 
 fn pause_cut(pcm: &[u8], start: usize, limit: usize) -> usize {
@@ -210,7 +209,7 @@ mod bounded_tests {
         let prefix = 3 * SECOND - CTC_PREROLL;
         assert_eq!(eager_cut(&pcm, 15, true), Some(prefix));
         assert_eq!(eager_cut(&pcm, 15, false), None);
-        assert_eq!(ctc_preroll(&pcm[prefix..]).1, 0);
+        assert_eq!(ctc_preroll(&pcm[prefix..]), &pcm[prefix..]);
         assert_eq!(eager_cut(&pcm[prefix..], 15, true), None);
         assert_eq!(
             eager_cut(&vec![0; 20 * SECOND], 15, true),
@@ -223,10 +222,7 @@ mod bounded_tests {
         let voice = [0, 1].repeat(16 * SECOND / 2);
         let mut delayed = vec![0; 3 * SECOND];
         delayed.extend_from_slice(&voice);
-        let (base, base_offset) = ctc_preroll(&voice);
-        let (padded, padded_offset) = ctc_preroll(&delayed);
-        assert_eq!(base, padded);
-        assert_eq!(padded_offset - base_offset, (3 * SECOND) as isize);
+        assert_eq!(ctc_preroll(&voice), ctc_preroll(&delayed));
         let skip = eager_cut(&delayed, 15, true).unwrap();
         let baseline_cut = eager_cut(&voice, 15, true).unwrap();
         let delayed_cut = eager_cut(&delayed[skip..], 15, true).unwrap();

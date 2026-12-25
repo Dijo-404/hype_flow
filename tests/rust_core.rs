@@ -81,7 +81,7 @@ fn joined_pieces_read_as_one_sentence() {
         ),
     ] {
         let mut text = piece(first);
-        text.append(piece(second), 0.0);
+        text.append(piece(second));
         assert_eq!(text.text, joined);
     }
     for (first, stop, second, joined) in [
@@ -101,7 +101,7 @@ fn joined_pieces_read_as_one_sentence() {
             stop: Some(stop),
             ..piece(second)
         };
-        text.append(second, 0.0);
+        text.append(second);
         assert_eq!(text.text, joined);
     }
 }

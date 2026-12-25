@@ -50,7 +50,6 @@ fn words(reading: &Value) -> Vec<Word> {
     words
 }
 
-/// When the first and the last letters of each word were heard.
 pub fn times(reading: &Value) -> Vec<(f64, f64)> {
     let words = words(reading);
     words.iter().map(|word| (word.start, word.end)).collect()
@@ -77,7 +76,6 @@ fn support(name: &[Word], boost: f64) -> f64 {
     name.iter().map(|word| word.score - bonus(word)).sum()
 }
 
-/// Whether the audio alone hardly supports a vocabulary word in the text.
 pub fn doubtful(reading: &Value, vocabulary: &str, boost: f64) -> bool {
     let words = words(reading);
     let names = listed(&words, vocabulary);
@@ -85,8 +83,6 @@ pub fn doubtful(reading: &Value, vocabulary: &str, boost: f64) -> bool {
     scores.any(|score| score <= -MARGIN)
 }
 
-/// Writes the plain reading where the audio supports it far better than a vocabulary word,
-/// and nothing where only the vocabulary made a poor reading of sound without words.
 pub fn check(boosted: &Value, plain: &Value, vocabulary: &str, boost: f64) -> Option<Value> {
     let (old, new) = (words(boosted), words(plain));
     if new.is_empty() && !crate::sure(boosted) {

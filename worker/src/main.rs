@@ -763,7 +763,6 @@ fn capitalized(word: &str) -> String {
     first.chain(letters).collect()
 }
 
-/// Ends sentences inside a long stretch without a full stop, where the model and a pause agree.
 fn stops_inside(
     result: &serde_json::Value,
     marks: impl Fn(&[String]) -> Option<Vec<Option<char>>>,
@@ -952,22 +951,6 @@ fn source_seconds(processed: f64, map: &[SpeechRange]) -> f64 {
     })
 }
 
-fn source_end_seconds(processed: f64, map: &[SpeechRange]) -> f64 {
-    let sample = (processed.max(0.0) * SAMPLE_RATE as f64).round() as usize;
-    let range = map
-        .iter()
-        .rev()
-        .find(|range| sample > range.processed_start)
-        .or_else(|| map.first());
-    range.map_or(processed, |range| {
-        (range.source_start
-            + sample
-                .saturating_sub(range.processed_start)
-                .min(range.processed_end - range.processed_start)) as f64
-            / SAMPLE_RATE as f64
-    })
-}
-
 fn remap_timestamps(result: &mut serde_json::Value, offset: usize, map: &[SpeechRange]) {
     if map.is_empty() {
         return;
@@ -987,20 +970,6 @@ fn remap_timestamps(result: &mut serde_json::Value, offset: usize, map: &[Speech
         return;
     }
     let offset = offset as f64 / SAMPLE_RATE as f64;
-    if let Some(durations) = result
-        .get_mut("durations")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for (index, duration) in durations.iter_mut().enumerate() {
-            if let (Some(start), Some(length)) = (original.get(index), duration.as_f64()) {
-                *duration = serde_json::json!(
-                    (source_end_seconds(start + length + offset, map)
-                        - source_seconds(start + offset, map))
-                    .max(0.0)
-                );
-            }
-        }
-    }
     result["timestamps"] = serde_json::json!(
         original
             .into_iter()
@@ -1357,15 +1326,10 @@ mod tests {
                 source_start: 96000,
             },
         ];
-        let mut result = serde_json::json!({"timestamps":[0.2,1.2],"durations":[0.2,0.3]});
+        let mut result = serde_json::json!({"timestamps":[0.2,1.2]});
         remap_timestamps(&mut result, 0, &ranges);
         assert_eq!(result["timestamps"], serde_json::json!([2.2, 6.1]));
-        assert!((result["durations"][1].as_f64().unwrap() - 0.3).abs() < 0.0001);
         assert_eq!(source_seconds(1.05, &ranges), 6.0);
-        let mut boundary = serde_json::json!({"timestamps":[0.5],"durations":[0.5]});
-        remap_timestamps(&mut boundary, 0, &ranges);
-        assert_eq!(boundary["durations"], serde_json::json!([0.5]));
-        assert_eq!(source_end_seconds(1.1, &ranges), 3.0);
     }
 
     #[test]

@@ -123,8 +123,6 @@ pub(crate) fn pcm_from_wav(reader: impl Read) -> Result<Vec<u8>> {
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct WordConfidence {
     pub text: String,
-    pub start_seconds: f64,
-    pub end_seconds: f64,
     pub min_log_probability: f64,
 }
 
@@ -137,7 +135,7 @@ pub struct Transcription {
 }
 
 impl Transcription {
-    pub fn append(&mut self, mut other: Self, offset_seconds: f64) {
+    pub fn append(&mut self, mut other: Self) {
         if self.text.is_empty() {
             self.stop = other.stop;
         } else if !other.text.is_empty() {
@@ -169,11 +167,7 @@ impl Transcription {
             self.text.push(' ');
         }
         self.text.push_str(&other.text);
-        self.audio_seconds = self.audio_seconds.max(offset_seconds + other.audio_seconds);
-        for word in &mut other.words {
-            word.start_seconds += offset_seconds;
-            word.end_seconds += offset_seconds;
-        }
+        self.audio_seconds += other.audio_seconds;
         self.words.extend(other.words);
     }
 }
@@ -218,13 +212,7 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
                 continue;
             };
             let decoded = transcription(&chunk["result"], duration)?;
-            result
-                .words
-                .extend(decoded.words.into_iter().map(|mut word| {
-                    word.start_seconds += offset;
-                    word.end_seconds += offset;
-                    word
-                }));
+            result.words.extend(decoded.words);
         }
     } else if let (Some(tokens), Some(times), Some(probabilities)) = (
         response.get("tokens").and_then(Value::as_array),
@@ -256,26 +244,6 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
                 break;
             };
             previous_time = time;
-            let native_duration = response
-                .get("durations")
-                .and_then(Value::as_array)
-                .and_then(|durations| durations.get(index))
-                .and_then(Value::as_f64)
-                .filter(|duration| {
-                    duration.is_finite()
-                        && *duration >= 0.0
-                        && time + duration <= audio_seconds + 0.1
-                });
-            let end = native_duration
-                .map(|duration| time + duration)
-                .unwrap_or_else(|| {
-                    times
-                        .get(index + 1)
-                        .and_then(Value::as_f64)
-                        .unwrap_or(audio_seconds)
-                })
-                .max(time)
-                .min(audio_seconds.max(time));
             let begins_word = token.starts_with('▁') || token.starts_with(char::is_whitespace);
             let token = token.trim_start_matches('▁').trim();
             if token.is_empty() {
@@ -284,13 +252,10 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
             if begins_word || result.words.is_empty() {
                 result.words.push(WordConfidence {
                     text: token.to_owned(),
-                    start_seconds: time,
-                    end_seconds: end,
                     min_log_probability: log_probability,
                 });
             } else if let Some(word) = result.words.last_mut() {
                 word.text.push_str(token);
-                word.end_seconds = end;
                 word.min_log_probability = word.min_log_probability.min(log_probability);
             }
         }
@@ -698,10 +663,10 @@ impl Engine {
         }
         let audio_seconds = pcm.len() as f64 / (RATE * 2) as f64;
         let work = decode_work(pcm.len());
-        let (pcm, source_offset) = if self.normalizes_ctc_preroll() {
+        let pcm = if self.normalizes_ctc_preroll() {
             ctc_preroll(pcm)
         } else {
-            (pcm.into(), 0)
+            pcm.into()
         };
         let cancelled = || self.cancelled(epoch) || external_cancelled();
         let mut worker = self.worker.lock().unwrap();
@@ -716,11 +681,8 @@ impl Engine {
             }
             let started = Instant::now();
             let mut transcript = Transcription::default();
-            let mut audio_offset = source_offset as f64 / (RATE * 2) as f64;
             for segment in split_at_pauses_with_limit(&pcm, self.config.max_piece_seconds as usize)
             {
-                let segment_offset = audio_offset;
-                audio_offset += segment.len() as f64 / (RATE * 2) as f64;
                 if !segment.iter().any(|byte| *byte != 0) {
                     continue;
                 }
@@ -729,15 +691,8 @@ impl Engine {
                 active.write(&header, deadline, &cancelled)?;
                 active.write(segment, deadline, &cancelled)?;
                 let response = active.response(deadline, &cancelled)?;
-                let mut decoded =
-                    transcription(&response, segment.len() as f64 / (RATE * 2) as f64)?;
-                if segment_offset < 0.0 {
-                    for word in &mut decoded.words {
-                        word.start_seconds = word.start_seconds.max(-segment_offset);
-                        word.end_seconds = word.end_seconds.max(-segment_offset);
-                    }
-                }
-                transcript.append(decoded, segment_offset);
+                let seconds = segment.len() as f64 / (RATE * 2) as f64;
+                transcript.append(transcription(&response, seconds)?);
             }
             transcript.audio_seconds = audio_seconds;
             let pace = started.elapsed().as_secs_f64() / work;
@@ -856,11 +811,11 @@ mod confidence_tests {
     use serde_json::json;
 
     #[test]
-    fn subword_confidence_uses_minimum_and_preserves_original_time() {
+    fn subword_confidence_uses_minimum() {
         let decoded = transcription(
             &json!({"text":"OpenAI works.",
             "tokens":["▁Open","AI","▁works","."],
-            "timestamps":[0.2,0.3,0.6,0.9],"durations":[0.1,0.1,0.2,0.02],
+            "timestamps":[0.2,0.3,0.6,0.9],
             "ys_log_probs":[-0.1,-1.8,-0.2,-0.3]}),
             1.0,
         )
@@ -869,10 +824,6 @@ mod confidence_tests {
         assert_eq!(decoded.words[0].text, "OpenAI");
         assert_eq!(decoded.words[0].min_log_probability, -1.8);
         assert_eq!(decoded.words[1].text, "works.");
-        assert_eq!(decoded.words[1].end_seconds, 0.92);
-        let mut joined = Transcription::default();
-        joined.append(decoded, 15.0);
-        assert_eq!(joined.words[0].start_seconds, 15.2);
     }
 
     #[test]
@@ -881,7 +832,7 @@ mod confidence_tests {
             &json!({"text":"And fellow Americans,",
             "tokens":[" And"," fe","llow"," A","mer","ic","ans",","],
             "timestamps":[0.0,0.2,0.2,0.5,0.5,0.6,0.7,0.8],
-            "durations":[],"ys_log_probs":[-0.1,-0.1,-0.2,-0.1,-0.3,-0.1,-0.1,-0.4]}),
+            "ys_log_probs":[-0.1,-0.1,-0.2,-0.1,-0.3,-0.1,-0.1,-0.4]}),
             1.0,
         )
         .unwrap();
@@ -898,7 +849,7 @@ mod confidence_tests {
     }
 
     #[test]
-    fn chunks_use_exact_duration_and_missing_confidence_stays_unknown() {
+    fn chunks_give_their_words_and_missing_confidence_stays_unknown() {
         let decoded = transcription(
             &json!({"text":"one two", "chunks":[
                 {"audio_offset_seconds":2.0,"audio_duration_seconds":1.0,"result":{
@@ -909,10 +860,8 @@ mod confidence_tests {
             10.0,
         )
         .unwrap();
-        assert_eq!(decoded.words[0].start_seconds, 2.2);
-        assert_eq!(decoded.words[0].end_seconds, 3.0);
-        assert_eq!(decoded.words[1].start_seconds, 6.5);
-        assert_eq!(decoded.words[1].end_seconds, 8.0);
+        let scores = decoded.words.iter().map(|word| word.min_log_probability);
+        assert_eq!(scores.collect::<Vec<_>>(), [-0.1, -0.2]);
         assert!(
             transcription(&json!({"text":"old worker"}), 1.0)
                 .unwrap()
@@ -937,13 +886,5 @@ mod confidence_tests {
         .unwrap();
         assert_eq!(boosted.words[0].min_log_probability, 0.0);
         assert_eq!(boosted.words[1].min_log_probability, -0.2);
-    }
-
-    #[test]
-    fn missing_native_duration_ends_a_word_at_the_next_token() {
-        let response = json!({"text":"hello world", "tokens":[" hello", " world"],
-            "timestamps":[0.5, 6.0], "durations":[], "ys_log_probs":[-0.1, -0.1]});
-        let decoded = transcription(&response, 6.5).unwrap();
-        assert_eq!(decoded.words[0].end_seconds, 6.0);
     }
 }

@@ -87,8 +87,7 @@ pub struct Committed {
 
 impl Committed {
     fn push(&mut self, piece: &[u8], decoded: Transcription) {
-        let offset = self.transcript.audio_seconds;
-        self.transcript.append(decoded, offset);
+        self.transcript.append(decoded);
         self.limit = 0.01 * power(piece);
     }
 
@@ -125,8 +124,7 @@ impl Committed {
         }
         let mut heard = self.transcript.clone();
         if let Some(trial) = &self.trial {
-            let offset = heard.audio_seconds;
-            heard.append(trial.heard.clone(), offset);
+            heard.append(trial.heard.clone());
         }
         let cleaned = clean(&heard).unwrap_or_default();
         let same = self.cleaned.bytes().zip(cleaned.bytes());
@@ -175,8 +173,7 @@ impl Committed {
                 Some(trial) => trial.heard,
                 None => decode(tail)?,
             };
-            let offset = self.transcript.audio_seconds;
-            self.transcript.append(heard, offset);
+            self.transcript.append(heard);
         }
         Ok((self.transcript, skipped))
     }

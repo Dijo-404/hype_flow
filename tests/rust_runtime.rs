@@ -267,7 +267,7 @@ while (payload := read_pcm()) is not None:
     assert any(payload)
     event(str(len(payload) // 32000))
     send({'text': 'Speech', 'stop': '.', 'tokens': [' Speech'], 'timestamps': [0.0],
-          'durations': [1.0], 'ys_log_probs': [-0.1]})
+          'ys_log_probs': [-0.1]})
 "#
     );
     let (temp, engine) = fake_engine(&script);
@@ -281,25 +281,22 @@ while (payload := read_pcm()) is not None:
     assert_eq!(event(&events), "15");
     let next = engine.transcribe_detailed(&[1, 0].repeat(RATE)).unwrap();
     assert_eq!(event(&events), "1");
-    transcript.append(next, transcript.audio_seconds);
+    transcript.append(next);
     assert_eq!(transcript.text, "Speech. Speech");
     assert_eq!(transcript.audio_seconds, 36.0);
-    assert_eq!(transcript.words[1].start_seconds, 35.0);
 }
 
 #[test]
-fn ctc_normalizes_leading_silence_before_splitting_and_keeps_source_time() {
+fn ctc_normalizes_leading_silence_before_splitting() {
     let script = format!(
         "{WORKER_SETUP}\n{}",
         r#"
 assert '--ctc' in sys.argv and '--vad' in sys.argv
 send({'ready': True})
 assert read_pcm() == bytes(1024) + b'\x00\x01' * 239488
-send({'text': 'speech', 'tokens': [' speech'], 'timestamps': [0.25],
-      'durations': [0.5], 'ys_log_probs': [-0.1]})
+send({'text': 'speech'})
 assert read_pcm() == bytes(1024) + b'\x00\x01' * 239488
-send({'text': 'speech', 'tokens': [' speech'], 'timestamps': [0.01],
-      'durations': [0.5], 'ys_log_probs': [-0.1]})
+send({'text': 'speech'})
 assert read_pcm() is None
 "#
     );
@@ -322,11 +319,9 @@ assert read_pcm() is None
     let transcript = engine.transcribe_detailed(&pcm).unwrap();
     assert_eq!(transcript.text, "speech");
     assert!((transcript.audio_seconds - 17.968).abs() < 1e-9);
-    assert!((transcript.words[0].start_seconds - 3.218).abs() < 1e-9);
     let unpadded = engine.transcribe_detailed(&pcm[3 * RATE * 2..]).unwrap();
     assert_eq!(unpadded.text, transcript.text);
     assert!((unpadded.audio_seconds - 14.968).abs() < 1e-9);
-    assert_eq!(unpadded.words[0].start_seconds, 0.0);
 }
 
 #[test]

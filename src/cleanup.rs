@@ -1070,8 +1070,6 @@ mod product_tests {
         };
         let mut word = crate::backend::WordConfidence {
             text: "Shunade".into(),
-            start_seconds: 0.0,
-            end_seconds: 0.5,
             min_log_probability: -0.1,
         };
         assert_eq!(
