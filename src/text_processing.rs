@@ -5,7 +5,7 @@ static COMMANDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:[,.!?;:]+[ \t]+)?\b(?P<command>question mark|exclamation (?:mark|point)|full stop|semicolon|comma|colon)\b(?:[ \t]*[,.!?;:])*").unwrap()
 });
 
-static ABBREVIATION: LazyLock<Regex> =
+pub(crate) static ABBREVIATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:\p{L}\.\p{L}|vs|approx|fig)$").unwrap());
 
 const LITERAL_BEFORE: &[&str] = &[

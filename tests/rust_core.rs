@@ -69,6 +69,16 @@ fn joined_pieces_read_as_one_sentence() {
             "That is done. The next one",
         ),
         ("wait...", "and then", "wait... and then"),
+        (
+            "I like it.",
+            "iPhone sales grew.",
+            "I like it. iPhone sales grew.",
+        ),
+        (
+            "We sell in the U.S.",
+            "and in Canada.",
+            "We sell in the U.S. and in Canada.",
+        ),
     ] {
         let mut text = piece(first);
         text.append(piece(second), 0.0);

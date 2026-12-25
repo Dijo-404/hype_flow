@@ -7,7 +7,7 @@ use crate::setup::{
     grammar_dir, grammar_ready, model_files, provider, punctuation_dir, punctuation_ready,
     variant_for_path,
 };
-use crate::text_processing::spoken_punctuation;
+use crate::text_processing::{ABBREVIATION, spoken_punctuation};
 use crate::vocabulary::hotwords;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -153,9 +153,11 @@ impl Transcription {
                 .next()
                 .unwrap();
             let lower = first.to_lowercase();
-            if self.text.ends_with('.')
-                && !self.text.ends_with("..")
+            if let Some(open) = self.text.strip_suffix('.')
+                && !open.ends_with('.')
+                && !ABBREVIATION.is_match(open)
                 && other.text.starts_with(char::is_lowercase)
+                && !first.contains(char::is_uppercase)
             {
                 self.text.pop();
             } else if !self.text.ends_with(['.', '!', '?'])
