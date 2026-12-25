@@ -74,6 +74,7 @@ struct AppState {
     values: Config,
     runtime: PathBuf,
     session: Session,
+    lesson: Option<u64>,
     engine: Arc<Engine>,
     learned: Arc<Learned>,
     recorder: Option<Recorder>,
@@ -143,6 +144,9 @@ fn clean(
     values: &Config,
     learned: &Learned,
 ) -> Result<String> {
+    if let Some(word) = learned.whole(&heard.text, values)? {
+        return Ok(word);
+    }
     let mut rules = learned.rules(values)?;
     rules.extend(learned.kept());
     cleanup::process_with_confidence(&heard.text, values, &heard.words, &rules)
@@ -486,6 +490,26 @@ impl AppState {
                     self.start();
                 }
             }
+            "voice" => {
+                if self.downloading || !setup::assets_ready(&self.values) {
+                    self.show();
+                } else if self.session.capturing() {
+                    if self.lesson == Some(self.session.generation) {
+                        self.stop(None);
+                    }
+                } else if !self.session.occupied() && !self.session.ready {
+                    self.warm();
+                } else {
+                    self.lesson = Some(self.session.generation + 1);
+                    if !self.start() {
+                        self.lesson = None;
+                        if let Some(home) = &self.home {
+                            home.voice
+                                .update("idle", "Hype Flow is busy · Wait a moment");
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -519,7 +543,8 @@ impl AppState {
         let hold = self.values.keep_mic_ready;
         let engine = self.engine.clone();
         let maximum_seconds = self.values.max_piece_seconds as usize;
-        let recover_audio = self.values.recover_recordings || self.values.history_enabled;
+        let recover_audio = self.lesson != Some(generation)
+            && (self.values.recover_recordings || self.values.history_enabled);
         let values = self.values.clone();
         let learned = self.learned.clone();
         self.workers.push(thread::spawn(move || {
@@ -586,6 +611,7 @@ impl AppState {
         let values = self.values.clone();
         let tx = self.tx.clone();
         let runtime = self.runtime.clone();
+        let lesson = self.lesson == Some(generation);
         let recording_epoch = engine.recording_epoch();
         let spool = self.recording_spool.take();
         let stopped = Instant::now();
@@ -620,6 +646,9 @@ impl AppState {
                     engine.transcribe_detailed_scoped(tail, recording_epoch, &|| false)
                 })?;
                 let silent = committed.text.is_empty() && !pcm.iter().any(|byte| *byte != 0);
+                if lesson {
+                    return Ok((committed.text, String::new(), None, silent, stopped));
+                }
                 let (raw, text, note) =
                     finish_recognition(committed, &values, &learned, &engine, cancelled)?;
                 if let (Some(_), Some(note)) = (cut_short, &note) {
@@ -865,6 +894,13 @@ impl AppState {
                 }
             };
             self.session.ready = true;
+            if self.lesson == Some(job.generation) {
+                if let Some(home) = &self.home {
+                    home.voice.heard(&raw);
+                }
+                self.report("idle", "Ready");
+                continue;
+            }
             if raw.is_empty() {
                 let nothing = if silent {
                     "Microphone is silent · check it is not muted"
@@ -910,7 +946,7 @@ impl AppState {
                     }
                 });
                 let _ = tx.send_blocking(Event::Delivered(result));
-                match learned.observe(&raw, &text, copied.as_deref()) {
+                match learned.observe(&values, &raw, &text, copied.as_deref()) {
                     Ok(words) if words.is_empty() => {}
                     Ok(words) => {
                         let _ = tx.send_blocking(Event::Learned(job.generation, words));
@@ -1203,6 +1239,7 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
                 values: values.clone(),
                 runtime: runtime.clone(),
                 session: Session::default(),
+                lesson: None,
                 engine: Arc::new(
                     Engine::new(values.clone(), runtime.clone()).with_learned(learned.clone()),
                 ),
@@ -1243,6 +1280,7 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
             "retry-last",
             "retry-history",
             "clear-recordings",
+            "voice",
             "press",
             "release",
             "quit",

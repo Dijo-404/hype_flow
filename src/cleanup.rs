@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -592,18 +593,20 @@ fn remove_repetitions(
     Ok(output)
 }
 
-fn vocabulary_echo(text: &str, vocabulary: &[(String, String)]) -> bool {
+fn said_once<'a>(text: &'a str, vocabulary: &[(String, String)]) -> Cow<'a, str> {
     let words: Vec<_> = text
-        .split_whitespace()
-        .map(key)
-        .filter(|word| !word.is_empty())
+        .split(whitespace)
+        .filter(|word| !key(word).is_empty())
         .collect();
-    vocabulary.iter().any(|(_, term)| {
-        let term = key(term);
-        !crate::restarts::legitimate_double(&term)
-            && words.len() >= 3
-            && words.iter().all(|word| *word == term)
-    })
+    let repeated = vocabulary.iter().find_map(|(term, _)| {
+        let (size, term) = (term.split(' ').count(), key(term));
+        let mut said = words.chunks(size).map(|part| key(&part.concat()));
+        (words.len() > size
+            && !crate::restarts::legitimate_double(&term)
+            && said.all(|part| part == term))
+        .then(|| words[words.len() - size..].join(" "))
+    });
+    repeated.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 struct Compiled {
@@ -735,10 +738,15 @@ pub fn process_with_confidence(
         .into_iter()
         .map(|term| (casefold(&term), term))
         .collect();
-    if !text.chars().any(alnum) || values.vocabulary_boosting && vocabulary_echo(text, &vocabulary)
-    {
+    if !text.chars().any(alnum) {
         return Ok(String::new());
     }
+    let boosted = if values.vocabulary_boosting {
+        &vocabulary[..]
+    } else {
+        &[]
+    };
+    let text = &*said_once(text, boosted);
     let compiled = compiled(values, &vocabulary, learned)?;
     let Compiled {
         blocked,
@@ -765,11 +773,6 @@ pub fn process_with_confidence(
         }) && uppercase
             && word.chars().count() > 1
             && !blocked.iter().any(|item| item == word)
-    };
-    let boosted = if values.vocabulary_boosting {
-        &vocabulary[..]
-    } else {
-        &[]
     };
     let mut removed = false;
     let mut plain = |segment: &str| -> Result<String> {
@@ -1015,13 +1018,17 @@ mod product_tests {
     #[test]
     fn a_doubled_vocabulary_word_is_written_once() {
         let mut values = Config {
-            prompt: "Niri".into(),
+            prompt: "Niri, Hype Flow, Very".into(),
             vocabulary_boosting: true,
             ..Config::default()
         };
         for (text, wanted) in [
             ("Open Niri Niri Niri now.", "Open Niri now."),
             ("Open Niri Niri Niri.", "Open Niri."),
+            ("Niri niri niri niri.", "Niri."),
+            ("Niri. Niri.", "Niri."),
+            ("Hype flow. Hype Flow.", "Hype Flow."),
+            ("Very very very.", "Very Very Very."),
             ("Ask Duran Duran now.", "Ask Duran Duran now."),
         ] {
             assert_eq!(process(text, &values).unwrap(), wanted);

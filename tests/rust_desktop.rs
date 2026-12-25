@@ -292,6 +292,62 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     }
     assert_eq!(capture.button.label().as_deref(), Some("Alt + Space"));
     assert!(!home.save_button.is_sensitive());
+    home.navigation
+        .select_row(home.navigation.row_at_index(2).as_ref());
+    let click = |text: &str| {
+        button(home.stack.upcast_ref(), text)
+            .unwrap_or_else(|| panic!("no {text} button"))
+            .emit_clicked();
+        settle();
+    };
+    let shows = |text: &str| {
+        let shown = texts(&home.stack.visible_child().unwrap());
+        assert!(shown.iter().any(|label| label.contains(text)), "{shown:?}");
+    };
+    click("Start");
+    shows("Add a name under Your words");
+    home.saved(Config {
+        prompt: "WhatsApp, Niri".into(),
+        ..values.clone()
+    });
+    click("Start");
+    for reading in ["What's up?", "", "WhatsApp.", "what's up"] {
+        shows("Say only “WhatsApp”");
+        click("Say it");
+        assert_eq!(actions.borrow().last().unwrap(), "voice");
+        home.update("recording", "Listening", true);
+        shot("voice-setup");
+        assert!(button(home.stack.upcast_ref(), "Stop").is_some());
+        home.voice.heard(reading);
+        home.update("idle", "Ready", true);
+        settle();
+    }
+    shows("When you say only “what's up”, write “WhatsApp”?");
+    shot("voice-setup-question");
+    click("Yes");
+    assert_eq!(
+        learned.alone(),
+        [("what's up".to_owned(), "WhatsApp".to_owned())]
+    );
+    shows("Word 2 of 2. Reading 1 of 3.");
+    click("Say it");
+    home.update("recording", "Listening", true);
+    home.update("done", "Recording too short · speak a little longer", true);
+    shows("Speak a little longer. Say it again.");
+    click("Say it");
+    home.window.set_visible(false);
+    settle();
+    assert_eq!(actions.borrow().last().unwrap(), "cancel");
+    home.window.present();
+    settle();
+    click("Start");
+    shows("Word 2 of 2");
+    click("Skip");
+    shows("You can do it again at any time.");
+    shot("voice-setup-done");
+    click("Remove");
+    assert!(learned.alone().is_empty());
+    home.saved(values.clone());
     let Control::Choice(models, _) = control("model_variant") else {
         unreachable!()
     };

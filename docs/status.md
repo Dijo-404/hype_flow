@@ -17,7 +17,7 @@ Verification uses staged builds and isolated desktop sessions.
 | A1              | 1              | Conservative, unambiguous fuzzy matching; exact short terms; common-word list; protected addresses/paths; true-positive fixtures and false-positive regressions in Rust and Python. Fuzzy correction now defaults off; existing explicit preferences remain respected.                                   |
 | A5              | —              | Capped gain normalization before VAD, prompted by the quiet-input measurement below; the default is on.                                                                                                                                                                                                  |
 | A3 safeguards   | 11             | Generated hotword entries are capped at 100, including case variants. Boosting remains opt-in; no winning score is claimed.                                                                                                                                                                              |
-| A4              | 2              | Strip `<unk>`/known noise tags; reject punctuation-only output and dictionary echoes when boosting is enabled. Preserve intentional doubles such as “had had”, “very very” and “no no”.                                                                                                                  |
+| A4              | 2              | Strip `<unk>`/known noise tags; reject punctuation-only output; write a repeated vocabulary word once when boosting is enabled. Preserve intentional doubles such as “had had”, “very very” and “no no”.                                                                                                                  |
 | A2, M1          | 6, 11          | Configurable quiet-window cuts bound both app requests and worker decodes. Production and pinned evaluation defaults use 15 seconds; earlier exploratory runs used 20 seconds. Noncontiguous padded VAD ranges receive a 100 ms zero gap.                                                                |
 | L1              | 12             | Decode completed pieces during capture through a bounded queue using the existing worker request protocol. Keep ordered text and a final tail; preserve cancellation epochs and retain pending audio when the eager queue is full.                                                                       |
 | L2              | 15             | Opt-in modifier-release polling; unreadable keyboards retain the existing 180 ms fallback. No permission/group changes. Existing safe selection restoration and focus checks remain in place.                                                                                                            |
@@ -548,8 +548,8 @@ from the vocabulary list.
 - A name is also learned when the word beside it was corrected in the same copy.
 - Learned names are no longer given to the recognizer. Ten extra names at the default score
   changed 50 of 833 general clips and raised simple word errors from 1,736 to 1,767.
-- A vocabulary word that the recognizer writes several times in a row is written once. The
-  whole text is dropped as an echo only when it holds nothing but that word.
+- A vocabulary word that the recognizer writes several times in a row is written once, also
+  when it is the whole text; see “Names said alone”.
 
 The names below were spoken by a synthetic American English voice in clean audio. The first
 two rows teach one or two corrections and count the name in the same speaker's other
@@ -583,6 +583,60 @@ Two other methods were measured and left out. Reading the audio a second time wi
 for the names that sound close lost 15 of 267 held-out vocabulary names. Used only for
 learned names, it wrote the name into 18 to 20 of 136 ordinary tuning clips. Choosing by
 sentence context turned 40 of 120 “what’s up” clips into a name.
+
+## Names said alone
+
+With boosting on, a short vocabulary word dictated on its own is often written several times:
+“Sheila sheila sheila.” Three or more copies were dropped as an echo, so the dictation was
+lost, and “Marvin. Marvin.” stayed doubled. The word is now written once. On 20 clips of
+silence or noise with each of two vocabularies nothing was written, before or after.
+
+**Voice setup** in the settings window is optional. The user says each vocabulary word alone
+three times. What the recognizer wrote instead is shown as a pair, and the user accepts or
+refuses it. An accepted pair changes a dictation only when it is the whole text. A form is not
+offered when it contains a vocabulary word, is a spoken command, already stands for another
+word, or holds only words among the 300 most common and was heard once. A word keeps at most
+three forms. The pairs are stored in `learned.json`; older files load unchanged, but an older
+version of the app cannot read a file with pairs and turns its word learning off. Audio and
+sentences are not stored.
+
+A later correction changes the same data: a whole dictation that sounds like a vocabulary word
+and is corrected to it counts one vote, and putting the heard words back takes one away. It
+takes two votes to add a form and two to end an accepted one.
+
+The numbers replay recognizer text through the final learning and cleanup code. “Right” means
+that the text is the word, written once. Three readings teach and the speaker's other clips
+count. The first three rows are one-second clips of real speakers from Speech Commands (CC BY
+4.0), averaged over five random choices of the readings; the words stand in for names. An
+earlier study chose the rule and its limit on common words after seeing the second and last
+rows; the third row was made after the rule was fixed. The last row uses two sets of synthetic
+voices.
+
+| Word said alone, later clips              | Before | Written once | With voice setup |
+| ----------------------------------------- | ------ | ------------ | ---------------- |
+| Marvin, Sheila, Visual, 151 speakers, 188 | 85.4   | 154.8        | 162.0            |
+| Learn, Follow, 195 speakers, 513          | 306.0  | 354.8        | 411.8            |
+| Backward, Forward, Bird, Tree, 47, 73     | 51.0   | 66.0         | 71.0             |
+| 21 hard names, 12 synthetic voices, 528   | 176    | 176          | 292              |
+
+- Over all clips of a word alone, 192 of 285 were right before and 256 after for the third
+  row, and 421 and 897 of 1,029 for the first. These need no setup.
+- The gain is partly personal: with the pairs of another speaker the second row reached
+  376.8 and the third 66.0.
+- Of 2,280 clips of other single words by the real speakers, the pairs changed none. Of 1,188
+  synthetic ordinary clips they changed 3, each “What’s up?” said alone.
+- Corrections alone did not help the real speakers, who had too few clips each. For the
+  synthetic voices they raised 184.6 to 204.0 of 528; after voice setup they added 2.
+- Cleanup takes about 0.03 ms longer with 100 words and 300 pairs. The worker is unchanged.
+- On the 834 general clips Whisper errors were 1,432 before and after. One of the 1,039 clips
+  of the seven regular sets changed, a capital that came from the recognizer itself. The
+  worker peaked at 836 MiB on a busy computer.
+
+Left out after two studies: reading whole sentences, which made 3 of 1,024 names right that
+were wrong on held-out real readers, no more than the existing learning; replacing every
+misheard form inside sentences, which gained 11 but raised invented names from 4 to 24; a boost
+per word; boosting the misheard forms; and personal settings for level, pauses or speed. The
+owner's voice, real product names said by real people and a real microphone were not tested.
 
 ## Ordinary words written as vocabulary words
 

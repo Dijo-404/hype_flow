@@ -8,6 +8,9 @@ use std::{
     sync::Arc,
 };
 
+mod voice;
+use voice::Voice;
+
 pub const SETUP_MESSAGE: &str = "Download the speech model to get started";
 pub const PAGES: [(&str, &str, &str); 6] = [
     ("general", "General", "preferences-system-symbolic"),
@@ -257,13 +260,17 @@ fn add_correction(rules: &str, heard: &str, wanted: &str) -> anyhow::Result<Stri
     Ok(updated)
 }
 
-fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::Switch {
+fn learned_words(
+    page: &gtk::Box,
+    learned: Arc<Learned>,
+    active: bool,
+) -> (gtk::Switch, Rc<dyn Fn()>) {
     fn fill(list: &gtk::Box, learned: &Arc<Learned>) {
         while let Some(child) = list.first_child() {
             list.remove(&child);
         }
-        let words = learned.active();
-        if words.is_empty() {
+        let (words, alone) = (learned.active(), learned.alone());
+        if words.is_empty() && alone.is_empty() {
             let note = label(
                 if learned.damaged() {
                     "Saved words could not be read, so learning is off. Forget all starts again."
@@ -296,6 +303,34 @@ fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::S
                 report(&list, result);
             });
         }
+        let taught = !alone.is_empty();
+        for (heard, word) in alone {
+            let remove = action_button();
+            remove.set_label("Remove");
+            let detail = format!("Written when you say only “{heard}”.");
+            setting(list, &word, &detail, &remove);
+            remove.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Remove “{heard}” for {word}"
+            ))]);
+            let (list, learned) = (list.clone(), learned.clone());
+            remove.connect_clicked(move |_| {
+                let result = learned.forget_alone(Some(&heard));
+                fill(&list, &learned);
+                report(&list, result);
+            });
+        }
+        if taught {
+            let reset = action_button();
+            reset.set_label("Reset");
+            let detail = "Forgets what you chose in Voice setup, all of it.";
+            setting(list, "Reset voice setup", detail, &reset);
+            let (list, learned) = (list.clone(), learned.clone());
+            reset.connect_clicked(move |_| {
+                let result = learned.forget_alone(None);
+                fill(&list, &learned);
+                report(&list, result);
+            });
+        }
         if learned.is_empty() {
             return;
         }
@@ -305,7 +340,7 @@ fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::S
         setting(
             list,
             "Forget learned words",
-            "Deletes everything learned so far.",
+            "Deletes everything learned so far, voice setup too.",
             &forget,
         );
         let (list, learned) = (list.clone(), learned.clone());
@@ -333,8 +368,9 @@ fn learned_words(page: &gtk::Box, learned: Arc<Learned>, active: bool) -> gtk::S
     );
     let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
     group.append(&list);
+    let shown = (list.clone(), learned.clone());
     list.connect_map(move |list| fill(list, &learned));
-    switch
+    (switch, Rc::new(move || fill(&shown.0, &shown.1)))
 }
 
 #[derive(Clone)]
@@ -421,6 +457,7 @@ pub struct Home {
     navigation_labels: Vec<gtk::Label>,
     compact: Cell<bool>,
     title: gtk::Label,
+    pub voice: Rc<Voice>,
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -690,7 +727,9 @@ impl Home {
         let niri = section(&shortcut_page, "Desktop setup");
         let words = section(&vocabulary, "Your words");
         let fixes = section(&vocabulary, "Fix a word");
-        let learning = learned_words(&vocabulary, learned, values.learn_words);
+        let teaching = section(&vocabulary, "Voice setup");
+        let (learning, refresh) = learned_words(&vocabulary, learned.clone(), values.learn_words);
+        let voice = Voice::new(&teaching, values, learned, action.clone(), refresh);
         controls.push(("learn_words".into(), Control::Switch(learning)));
         let fillers = section(&cleanup, "Filler words");
         let style = section(&cleanup, "Writing style");
@@ -1187,6 +1226,7 @@ impl Home {
             navigation_labels,
             compact: Cell::new(false),
             title,
+            voice,
         });
         let weak = Rc::downgrade(&home);
         home.navigation.connect_row_selected(move |_, row| {
@@ -1297,6 +1337,7 @@ impl Home {
         home.window.connect_hide(move |_| {
             if let Some(home) = weak.upgrade() {
                 home.cancel_shortcut_capture();
+                home.voice.hidden();
             }
         });
         let weak = Rc::downgrade(&home);
@@ -1420,6 +1461,7 @@ impl Home {
 
     pub fn saved(self: &Rc<Self>, values: Config) {
         *self.values.borrow_mut() = values.clone();
+        self.voice.saved(&values);
         self.update_boosting_controls();
         self.update_model();
         self.show_save(if self.changes().is_ok_and(|draft| draft == values) {
@@ -1638,6 +1680,7 @@ impl Home {
     pub fn update(&self, state: &str, message: &str, ready: bool) {
         self.model_ready.set(ready);
         self.update_model();
+        self.voice.update(state, message);
         self.recent_group
             .set_sensitive(matches!(state, "idle" | "done" | "error"));
         if state == "error" {

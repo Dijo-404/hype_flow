@@ -246,7 +246,7 @@
   {
     "input": "OpenAI OpenAI OpenAI",
     "settings": { "prompt": "OpenAI", "vocabulary_boosting": true },
-    "output": ""
+    "output": "OpenAI"
   },
   {
     "input": "no no no",

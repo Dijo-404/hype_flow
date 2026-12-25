@@ -329,6 +329,12 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
             editor.get_buffer().set_text("")
             group.activate_action("paste-last", None)
             wait(lambda: text() == "OpenAI hello.", "last transcript pasted again")
+            group.activate_action("voice", None)
+            wait(lambda: phase("recording"), "voice setup recording")
+            wait(lambda: state()[3] >= 0.35, "voice setup recording duration")
+            group.activate_action("voice", None)
+            wait(lambda: phase("idle"), "voice setup ends without delivery")
+            assert text() == "OpenAI hello.", "Voice setup pasted text"
             editor.get_buffer().set_text("")
             for _ in range(2):
                 group.activate_action("toggle", None)
