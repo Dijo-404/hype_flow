@@ -1209,7 +1209,7 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
                 recording_spool: None,
                 workers: Vec::new(),
                 stop_pending: None,
-                pressed: Instant::now(),
+                pressed: Instant::now() - DOUBLE_PRESS,
                 held: false,
                 paused: Arc::default(),
                 unpasted: false,
