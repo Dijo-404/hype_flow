@@ -85,9 +85,13 @@ pub fn doubtful(reading: &Value, vocabulary: &str, boost: f64) -> bool {
     scores.any(|score| score <= -MARGIN)
 }
 
-/// Writes the plain reading where the audio supports it far better than a vocabulary word.
+/// Writes the plain reading where the audio supports it far better than a vocabulary word,
+/// and nothing where only the vocabulary made a poor reading of sound without words.
 pub fn check(boosted: &Value, plain: &Value, vocabulary: &str, boost: f64) -> Option<Value> {
     let (old, new) = (words(boosted), words(plain));
+    if new.is_empty() && !crate::sure(boosted) {
+        return Some(json!({"text": ""}));
+    }
     let names = listed(&old, vocabulary);
     let same =
         |a: usize, b: usize| old[a].key == new[b].key && (old[a].start - new[b].start).abs() < NEAR;
@@ -221,6 +225,18 @@ mod tests {
             written(&weak, &[(" Empty", 0.0), ("", 0.0), (" runs", 0.0)]),
             "Empty runs"
         );
+    }
+
+    #[test]
+    fn a_poor_reading_goes_when_the_plain_reading_is_empty() {
+        let silent = reading(&[]);
+        let empty = Some(json!({"text": ""}));
+        let poor = reading(&[(" B", -6.0), ("lake", 1.0), (" mine.", -1.0)]);
+        assert_eq!(check(&poor, &silent, LIST, 1.5), empty);
+        let twice = reading(&[(" B", -5.0), ("lake", 1.0), (" B", -5.0), ("lake.", 1.0)]);
+        assert_eq!(check(&twice, &silent, LIST, 1.5), empty);
+        let soft = reading(&[(" B", -3.0), ("l", 1.4), ("ake.", 1.4)]);
+        assert_eq!(check(&soft, &silent, LIST, 1.5), None);
     }
 
     #[test]

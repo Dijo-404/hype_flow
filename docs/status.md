@@ -639,6 +639,26 @@ clips of 11 to 15 seconds. When “Claude” was said and written, 29 of 75 and 
 were read twice. Peak worker memory in the evaluator was at most 860 MiB. The owner's voice and
 the whole app were not measured.
 
+On sound without words the vocabulary bonus could still win, sometimes many times: near-silent
+speech and distant voices became “Claude Claude Claude”. Three or more repeats of one word were
+already dropped as an echo, but “Claude Claude.” was pasted as “Claude.” and “Claude found” as it
+was. When the reading without the vocabulary is empty and the average score of the reading with it,
+bonus included, is below -0.5, the piece now stays empty.
+
+| Clips, with the owner's ten vocabulary words                         | Before | After |
+| -------------------------------------------------------------------- | ------ | ----- |
+| Silence, noise, distant or near-silent speech, 2,848: name invented  | 23     | 12    |
+| The same clips: name invented by the recognizer, before the cleanup  | 46     | 12    |
+| Names said once, loud, soft or in noise, right, of 480               | 280    | 280   |
+| Names said two or three times, right, of 480                         | 239    | 237   |
+| Whisper errors on the seven regular sets, 1,039 clips                | 1,646  | 1,646 |
+
+Digital silence, steady noise and hum gave no name. The 12 names left come from real voices in
+the background or almost inaudible speech, where the recognizer is sure enough or also hears other
+words. Of 728 synthetic clips with names or similar words, one text in loud noise, “Give Claude
+file.”, was lost. A vocabulary with a slash in a term does not get this check. The echo rule has a
+price that is not solved: “Claude” said once was written three times and dropped in 7 of 48 clips.
+
 ## Missing small words
 
 Nothing was changed. A small word missing from otherwise correct text occurs about
