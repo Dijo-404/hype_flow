@@ -67,7 +67,7 @@ Environment=HYPE_FLOW_SERVICE=1
 ExecStart="$executable" --background
 Restart=on-failure
 RestartSec=2
-RestartPreventExitStatus=1
+RestartPreventExitStatus=78
 OOMPolicy=continue
 TimeoutStopSec=10
 KillMode=process
