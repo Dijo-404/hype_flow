@@ -18,6 +18,7 @@ Then quit Hype Flow with **Ctrl+Q** in its settings window and open it again.
 - Setup keeps or upgrades the speech model you have, without downloading it again.
 - Hype Flow downloads a grammar model (440 MB) once, in the background. To avoid this, add `fix_grammar = false` to `config.toml` before you start it.
 - `max_piece_seconds` now goes up to 30. A higher number in your `config.toml` counts as 30.
+- Building it now needs GTK 4.14 or newer.
 - Your saved settings stay as they are. Settings that are new in this version, such as grammar fixes and learned words, start switched on.
 - To go back to the older version, first remove `fix_grammar` and `learn_words` from `config.toml`, then install it and run `hype-flow --setup`. On processors with AVX-VNNI or AVX-512 VNNI, it downloads the speech model again (about 500 MB).
 
@@ -29,7 +30,8 @@ Then quit Hype Flow with **Ctrl+Q** in its settings window and open it again.
 - **No wait between dictations.** Start the next dictation while the last one is still being written. The texts are pasted in the order you spoke them, each into its own window.
 - **Paste again.** `gapplication action dev.hype.Flow paste-last` pastes the last text into the focused window. You can bind it to a key.
 - **Stutters.** “it will it will be” becomes “it will be”.
-- **Simpler settings.** Clearer names, and rare options are now under **Advanced**.
+- **New settings window.** A calm dark design with its own fonts, clearer names, and everything about your words on the **Vocabulary** page. Corrections apply at once and are listed there. Closing the window saves your changes. Rare options are under **Advanced**.
+- **Clearer messages.** A problem now shows at the top of the window with its next step, and messages that ask you to do something stay longer.
 
 ## Better
 
