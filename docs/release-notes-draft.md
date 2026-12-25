@@ -1,6 +1,6 @@
 # Release notes (draft)
 
-Changes since commit `bad9e3b`. Not published.
+Changes since commit `f29b319`. Not published.
 
 ## Before you update
 
@@ -19,18 +19,21 @@ Then quit Hype Flow with **Ctrl+Q** in its settings window and open it again.
 - Hype Flow downloads a grammar model (440 MB) once, in the background. To avoid this, add `fix_grammar = false` to `config.toml` before you start it.
 - `max_piece_seconds` now goes up to 30. A higher number in your `config.toml` counts as 30.
 - Your saved settings stay as they are. Settings that are new in this version, such as grammar fixes and learned words, start switched on.
+- To go back to the older version, first remove `fix_grammar` and `learn_words` from `config.toml`, then install it and run `hype-flow --setup`. On processors with AVX-VNNI or AVX-512 VNNI, it downloads the speech model again (about 500 MB).
 
 ## New
 
 - **Small grammar fixes.** “He don’t” becomes “He doesn’t”, and “I know your busy” becomes “I know you’re busy”. Everything runs on your computer. Grammar checking by [Proofbird](https://proofbird.app).
 - **Learns from your corrections.** Fix a wrong word in the text you dictated, then copy the text. Hype Flow then fixes many names for you, some after a second time. See or remove learned words under **Vocabulary**.
-- **Missing full stops.** When the full stop between two parts of a long dictation is missing, Hype Flow can add it.
+- **Missing full stops.** When the full stop is missing between two parts of a long dictation, or at a clear pause in a long stretch without one, Hype Flow can add it.
+- **No wait between dictations.** Start the next dictation while the last one is still being written. The texts are pasted in the order you spoke them, each into its own window.
+- **Paste again.** `gapplication action dev.hype.Flow paste-last` pastes the last text into the focused window. You can bind it to a key.
 - **Stutters.** “it will it will be” becomes “it will be”.
 - **Simpler settings.** Clearer names, and rare options are now under **Advanced**.
 
 ## Better
 
-- **Less waiting.** Hype Flow starts writing down your words when you pause, so the text is often ready when you stop.
+- **Less waiting.** Hype Flow starts writing down your words when you pause, so the text is often ready when you stop. On hybrid Intel processors, it uses the performance cores.
 - **Less memory.** On processors with AVX-VNNI or AVX-512 VNNI, the whole app peaks at about 1 GB, with the grammar check on.
 - **Last words.** Recording goes on for up to 0.15 seconds when you stop in the middle of a word.
 - **Soft speech.** A key click or cough no longer keeps a soft voice from being made louder, and missed soft speech gets a second try.
