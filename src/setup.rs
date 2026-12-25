@@ -134,9 +134,9 @@ pub(crate) fn variant_for_path(model: &Path) -> &'static str {
 pub fn model_files(model: &Path) -> &'static [&'static str] {
     if variant_for_path(model) == "parakeet-ctc" {
         CTC_FILES
-    } else if fs::metadata(model.join(rebuild::MODEL)).is_ok_and(|info| {
-        [rebuild::MODEL_BYTES, rebuild::FOUR_BIT_MODEL_BYTES].contains(&info.len())
-    }) {
+    } else if fs::metadata(model.join(rebuild::MODEL))
+        .is_ok_and(|info| info.len() == rebuild::MODEL_BYTES)
+    {
         QUANTIZED_FILES
     } else {
         MODEL_FILES
@@ -217,14 +217,6 @@ const GRAMMAR_RETRIES: [Duration; 3] = [
     Duration::from_secs(300),
     Duration::from_secs(900),
 ];
-const OLD_GRAMMAR_NAME: &str = "og-gector-bert-en-int8";
-const OLD_GRAMMAR_FILES: &[&str] = &[
-    GRAMMAR_MODEL,
-    "NOTICE",
-    "labels.json",
-    "vocab.txt",
-    "verb-form-vocab.txt",
-];
 
 pub fn grammar_dir(values: &Config) -> PathBuf {
     Path::new(&values.model).with_file_name(GRAMMAR_NAME)
@@ -301,11 +293,6 @@ fn fetch_grammar(values: &Config, progress: &impl Fn(&str)) -> Result<bool> {
         fs::create_dir(&stage)?;
         rebuild::grammar(&source, &stage)?;
         let _ = fs::remove_file(source);
-        let old = directory.with_file_name(OLD_GRAMMAR_NAME);
-        for name in OLD_GRAMMAR_FILES {
-            let _ = fs::remove_file(old.join(name));
-        }
-        let _ = fs::remove_dir(old);
         fs::rename(stage.join(rebuild::MODEL), directory.join(GRAMMAR_MODEL))?;
         fs::remove_dir(stage)?;
     }
@@ -565,16 +552,11 @@ fn worker_differs(shipped: &Path, installed: &Path) -> bool {
     matches!((fs::read(shipped), fs::read(installed)), (Ok(shipped), Ok(installed)) if shipped != installed)
 }
 
-fn four_bit_bytes(specification: &ModelSpec) -> u64 {
-    specification.with_encoder(rebuild::FOUR_BIT_MODEL_BYTES + rebuild::FOUR_BIT_WEIGHTS_BYTES)
-}
-
 fn wrong_encoder_for_cpu(model: &Path, specification: &ModelSpec, vnni: bool) -> bool {
     specification.name == MODEL_NAME
         && [
             specification.bytes,
             specification.with_encoder(rebuild::SIGNED_BYTES),
-            four_bit_bytes(specification),
             specification.bytes_on(true),
         ]
         .into_iter()
@@ -851,9 +833,7 @@ fn install_from(
     }
     let reuse_model = model_installed(&model_target, specification);
     let outdated = wrong_encoder_for_cpu(&model_target, specification, rebuild::supported());
-    let upgrades = rebuilds
-        && outdated
-        && !model_has_bytes(&model_target, specification, four_bit_bytes(specification));
+    let upgrades = rebuilds && outdated;
     let room = if reuse_model {
         0
     } else if upgrades {
@@ -1264,12 +1244,6 @@ mod tests {
         assert!(wrong(true) && wrong(false));
         sized(rebuild::MODEL, 9);
         assert!(!wrong(true) && !wrong(false));
-        sized(rebuild::MODEL, rebuild::FOUR_BIT_MODEL_BYTES);
-        assert!(!wrong(true) && !wrong(false));
-        assert_eq!(model_files(root.path()), QUANTIZED_FILES);
-        sized(rebuild::WEIGHTS, rebuild::FOUR_BIT_WEIGHTS_BYTES);
-        assert!(wrong(true) && wrong(false));
-
         sized(rebuild::MODEL, rebuild::MODEL_BYTES);
         assert!(!wrong(true) && !wrong(false));
         assert!(!model_installed(root.path(), &specification));
@@ -1521,57 +1495,46 @@ mod tests {
 
     #[test]
     fn failed_upgrade_keeps_the_working_model() {
-        let four_bit = (
-            rebuild::FOUR_BIT_MODEL_BYTES,
-            rebuild::FOUR_BIT_WEIGHTS_BYTES,
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        write_punctuation_archive(&downloads);
+        write_archive(
+            &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
+            &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
         );
-        for (model_bytes, weights_bytes) in [(PUBLISHED_ENCODER_BYTES, 0), four_bit] {
-            let root = tempfile::tempdir().unwrap();
-            let downloads = root.path().join("downloads");
-            fs::create_dir(&downloads).unwrap();
-            write_punctuation_archive(&downloads);
-            write_archive(
-                &downloads.join(format!("sherpa-onnx-{RELEASE}.tar.bz2")),
-                &[format!("{RUNTIME_NAME}/lib/libonnxruntime.so")],
-            );
-            let specification = model_spec("unified").unwrap();
-            let model = root.path().join("models").join(specification.name);
-            fs::create_dir_all(&model).unwrap();
-            for (name, bytes) in [
-                (rebuild::MODEL, model_bytes),
-                (rebuild::WEIGHTS, weights_bytes),
-                (
-                    "decoder.int8.onnx",
-                    MODEL_BYTES - PUBLISHED_ENCODER_BYTES - 2,
-                ),
-                ("joiner.int8.onnx", 1),
-                ("tokens.txt", 1),
-                ("bpe.vocab", 1),
-            ] {
-                let file = File::create(model.join(name)).unwrap();
-                file.set_len(bytes).unwrap();
-            }
-            let encoder = model.join(rebuild::MODEL);
-            fs::set_permissions(encoder, fs::Permissions::from_mode(0o000)).unwrap();
-            let worker = root.path().join("shipped-worker");
-            build_probe_worker(&worker);
-            let result = install_from(
-                root.path(),
-                &specification,
-                &worker,
-                |url, _, _| {
-                    ensure!(!url.ends_with(specification.archive), "offline");
-                    Ok(())
-                },
-                &|_| {},
-            );
-            assert_eq!(result.is_err(), rebuild::supported() || weights_bytes > 0);
-            assert!(model_has_bytes(
-                &model,
-                &specification,
-                specification.with_encoder(model_bytes + weights_bytes)
-            ));
+        let specification = model_spec("unified").unwrap();
+        let model = root.path().join("models").join(specification.name);
+        fs::create_dir_all(&model).unwrap();
+        for (name, bytes) in [
+            (rebuild::MODEL, PUBLISHED_ENCODER_BYTES),
+            (
+                "decoder.int8.onnx",
+                MODEL_BYTES - PUBLISHED_ENCODER_BYTES - 2,
+            ),
+            ("joiner.int8.onnx", 1),
+            ("tokens.txt", 1),
+            ("bpe.vocab", 1),
+        ] {
+            let file = File::create(model.join(name)).unwrap();
+            file.set_len(bytes).unwrap();
         }
+        let encoder = model.join(rebuild::MODEL);
+        fs::set_permissions(encoder, fs::Permissions::from_mode(0o000)).unwrap();
+        let worker = root.path().join("shipped-worker");
+        build_probe_worker(&worker);
+        let result = install_from(
+            root.path(),
+            &specification,
+            &worker,
+            |url, _, _| {
+                ensure!(!url.ends_with(specification.archive), "offline");
+                Ok(())
+            },
+            &|_| {},
+        );
+        assert_eq!(result.is_err(), rebuild::supported());
+        assert!(model_has_bytes(&model, &specification, MODEL_BYTES));
     }
 
     #[test]

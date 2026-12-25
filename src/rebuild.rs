@@ -18,8 +18,6 @@ pub const WEIGHTS: &str = "encoder.weights";
 pub const MODEL_BYTES: u64 = 526_091;
 pub const WEIGHTS_BYTES: u64 = 653_524_992;
 pub const SIGNED_BYTES: u64 = 654_756_023;
-pub const FOUR_BIT_MODEL_BYTES: u64 = 1_052_441;
-pub const FOUR_BIT_WEIGHTS_BYTES: u64 = 368_443_392;
 const COPY: usize = 1 << 20;
 const MAX_LENGTH: usize = 1 << 26;
 
