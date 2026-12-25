@@ -165,7 +165,10 @@ def edit(published, float_path, folder):
         ):
             renamed[target] = inputs[0]
         elif module == "conv/depthwise_conv/Conv":
-            next(item for item in node.attribute if item.name == "pads").ints[:] = [4, 4]
+            next(item for item in node.attribute if item.name == "pads").ints[:] = [
+                4,
+                4,
+            ]
             nodes.append(node)
         elif module.startswith("conv/pointwise_conv"):
             source = inputs[0]
@@ -195,9 +198,7 @@ def edit(published, float_path, folder):
                     axis=0,
                 )
                 for name, value in (("/norm/ones", 1.0), ("/norm/zeros", 0.0)):
-                    value = helper.make_tensor(
-                        "value", TensorProto.FLOAT, [1], [value]
-                    )
+                    value = helper.make_tensor("value", TensorProto.FLOAT, [1], [value])
                     add("ConstantOfShape", ["/norm/frames"], [name], value=value)
                     named[name] = ["frames"]
             epsilon = next(item.f for item in node.attribute if item.name == "epsilon")
