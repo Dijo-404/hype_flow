@@ -235,7 +235,6 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
             )
             group.activate_action("cancel", None)
             wait(lambda: phase("idle"), "cancel retried recording")
-            time.sleep(0.32)
             group.activate_action("shortcuts", None)
             wait(
                 lambda: niri_config.with_name("hype-flow.kdl").exists(),
@@ -460,7 +459,6 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
                         wait(lambda: phase("recording"), "rapid recording")
                         group.activate_action("cancel", None)
                         wait(lambda: phase("idle"), "rapid cancellation")
-                        time.sleep(0.32)
                 else:
                     group.activate_action("toggle", None)
                     wait(lambda: phase("recording"), "shutdown recording")

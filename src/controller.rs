@@ -61,7 +61,8 @@ impl Session {
     }
 
     pub fn accidental(&self, since_last_press: Duration) -> bool {
-        since_last_press < DOUBLE_PRESS || self.jobs.back().is_some_and(|job| job.cut_short)
+        self.phase != "idle" && since_last_press < DOUBLE_PRESS
+            || self.jobs.back().is_some_and(|job| job.cut_short)
     }
 
     pub fn start(&mut self) -> Option<u64> {
@@ -233,6 +234,8 @@ mod tests {
     #[test]
     fn a_double_press_or_a_late_stop_does_not_start_another_recording() {
         let mut state = idle();
+        assert!(!state.accidental(Duration::from_millis(100)));
+        state.phase = "done";
         assert!(state.accidental(Duration::from_millis(100)));
         assert!(!state.accidental(DOUBLE_PRESS));
         dictate(&mut state, 1);
