@@ -61,7 +61,7 @@ make install
 ~/.local/bin/hype-flow          # Open the settings from your niri session.
 ```
 
-Setup downloads the speech model (about 660 MB). The app then downloads the grammar model (440 MB) in the background, and dictation works without it.
+Setup downloads the speech model (about 500 MB, 660 MB unpacked). The app then downloads the grammar model (440 MB) in the background, and dictation works without it.
 
 Setup also adds one `include` line to your niri config and saves a backup. If that config is a symlink, or a shortcut is already used, setup stops after the download and tells you what to change. Then run `--setup` again.
 

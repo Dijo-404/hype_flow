@@ -190,7 +190,7 @@ microphone capture under inference load.
 Parakeet Unified English 0.6B INT8 is the first-run default again. On the same
 1,400 public clips, it scored 6.44% Whisper WER versus 8.03% for 110M CTC, with
 787 versus 1,219 substitutions. On AMI meeting audio, it scored 9.99% versus
-15.77%. It costs a 663 MB download, about 1.2 GB peak worker RSS, and 973 ms
+15.77%. It costs a 501 MB download (663 MB unpacked), about 1.2 GB peak worker RSS, and 973 ms
 p95 versus 260 ms. Existing installations keep their saved model. CTC and TDT
 remain selectable for lower memory and latency.
 [Unified results](eval-results/public/unified.json),
