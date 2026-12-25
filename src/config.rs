@@ -416,6 +416,11 @@ fn resolve_path(value: &str) -> Result<String> {
     Ok(resolved.to_string_lossy().into_owned())
 }
 
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
+    let [left, right] = [left, right].map(|path| resolve_path(&path.to_string_lossy()).ok());
+    left.is_some() && left == right
+}
+
 fn resolve_components(resolved: &mut PathBuf, path: &Path, active: &mut HashSet<PathBuf>) {
     for component in path.components() {
         match component {

@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, data_dir},
+    config::{Config, data_dir, same_path},
     process::run_command,
     rebuild,
     vocabulary::sentencepiece_vocabulary,
@@ -744,12 +744,23 @@ fn activate(stage: TempDir, targets: &[(PathBuf, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
-pub fn ensure_installed(values: &Config) -> Result<()> {
+pub fn managed(values: &Config) -> bool {
     let root = data_dir();
+    model_spec(&values.model_variant).is_ok_and(|spec| {
+        same_path(
+            Path::new(&values.model),
+            &root.join("models").join(spec.name),
+        )
+    }) && same_path(
+        Path::new(&values.server),
+        &root.join("backend/parakeet/recognizer"),
+    )
+}
+
+pub fn ensure_installed(values: &Config) -> Result<()> {
     let spec = model_spec(&values.model_variant)?;
-    let model = root.join("models").join(spec.name);
-    let managed = Path::new(&values.model) == model
-        && Path::new(&values.server) == root.join("backend/parakeet/recognizer");
+    let model = data_dir().join("models").join(spec.name);
+    let managed = managed(values);
     let shipped = env::current_exe()?.with_file_name("hype-flow-recognizer");
     if assets_ready(values)
         && !(managed

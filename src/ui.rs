@@ -1568,8 +1568,10 @@ impl Home {
         self.download_button.set_sensitive(!downloading);
         self.repair_button
             .set_sensitive(!downloading && current == values.model_variant);
-        let managed = setup::model_spec(current)
-            .is_ok_and(|spec| model == crate::config::data_dir().join("models").join(spec.name));
+        let managed = setup::model_spec(current).is_ok_and(|spec| {
+            let standard = crate::config::data_dir().join("models").join(spec.name);
+            crate::config::same_path(&model, &standard)
+        });
         let (title, detail, action) = if managed {
             (
                 "Repair the speech model",

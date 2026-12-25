@@ -133,7 +133,7 @@ fn services_use_isolated_environment() {
     );
 }
 
-fn check_ready_install_gets_the_session_file() {
+fn check_ready_install_gets_the_session_file(root: &Path) {
     let values = Config::default();
     let model = Path::new(&values.model);
     let server = Path::new(&values.server);
@@ -158,10 +158,28 @@ fn check_ready_install_gets_the_session_file() {
     saved.save().unwrap();
     assert!(!setup::install_grammar(&values, |message| panic!("{message}")).unwrap());
     fs::remove_dir_all(hype_flow::config::config_dir()).unwrap();
+
+    let data = hype_flow::config::data_dir();
+    let elsewhere = data.with_file_name("elsewhere");
+    fs::rename(&data, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &data).unwrap();
+    let linked = Config::load().unwrap();
+    assert_eq!(
+        Path::new(&linked.model),
+        elsewhere.join("models/parakeet-unified-en-int8")
+    );
+    assert!(setup::managed(&linked));
+    let other = root.join("other").to_string_lossy().into_owned();
+    assert!(!setup::managed(&Config {
+        model: other,
+        ..linked
+    }));
+    fs::remove_file(&data).unwrap();
+    fs::rename(elsewhere, data).unwrap();
 }
 
 fn exercise_services(root: &Path) {
-    check_ready_install_gets_the_session_file();
+    check_ready_install_gets_the_session_file(root);
     let bin = root.join("bin");
     executable(
         &bin.join("niri"),
