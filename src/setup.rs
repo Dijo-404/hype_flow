@@ -234,13 +234,25 @@ pub fn install_grammar(values: &Config, progress: impl Fn(&str)) -> Result<bool>
         return Ok(false);
     }
     retry(&GRAMMAR_RETRIES, || {
-        if Config::load().is_ok_and(|saved| !saved.fix_grammar) {
+        let fetched = if grammar_off() {
+            Ok(false)
+        } else {
+            fetch_grammar(values, &progress)
+        };
+        if grammar_off() {
+            let source = grammar_dir(values).join(GRAMMAR_SOURCE.0);
+            let _ = fs::remove_file(partial(&source));
+            let _ = fs::remove_file(source);
             return Ok(false);
         }
-        fetch_grammar(values, &progress).inspect_err(|_| {
+        fetched.inspect_err(|_| {
             progress("Could not get the grammar model. Check your internet connection and free disk space.");
         })
     })
+}
+
+fn grammar_off() -> bool {
+    Config::load().is_ok_and(|saved| !saved.fix_grammar)
 }
 
 fn retry<T>(waits: &[Duration], mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
@@ -276,7 +288,10 @@ fn fetch_grammar(values: &Config, progress: &impl Fn(&str)) -> Result<bool> {
             &format!("{GRAMMAR_URL}/{name}"),
             &directory.join(name),
             expected,
-            &|_| {},
+            &|_| {
+                ensure!(!grammar_off(), "Grammar fixes are off");
+                Ok(())
+            },
         )
     };
     progress("Downloading the grammar model…");
@@ -346,15 +361,14 @@ fn download(
     url: &str,
     path: &Path,
     expected: &str,
-    progress: &impl Fn(&str),
+    progress: &impl Fn(&str) -> Result<()>,
 ) -> Result<()> {
     let name = path
         .file_name()
         .context("Missing asset filename")?
         .to_string_lossy();
     if path.is_file() && checksum(path)? == expected {
-        progress("Download checked");
-        return Ok(());
+        return progress("Download checked");
     }
     fs::create_dir_all(path.parent().context("Missing asset directory")?)?;
     let partial = partial(path);
@@ -366,7 +380,7 @@ fn download(
         Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error.into()),
     };
-    progress("Downloading…");
+    progress("Downloading…")?;
 
     let mut response = loop {
         let mut request = client.get(url);
@@ -377,8 +391,7 @@ fn download(
         if offset != 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
             if checksum(&partial)? == expected {
                 fs::rename(&partial, path)?;
-                progress("Download checked");
-                return Ok(());
+                return progress("Download checked");
             }
             offset = 0;
             continue;
@@ -402,9 +415,9 @@ fn download(
         progress(&match total {
             Some(total) => format!("Downloading… {}%", downloaded * 100 / total.max(1)),
             None => format!("Downloading… {} MB", downloaded / 1_000_000),
-        });
+        })
     };
-    report(downloaded);
+    report(downloaded)?;
     let mut last_update = Instant::now();
     let mut output = OpenOptions::new()
         .create(true)
@@ -423,7 +436,7 @@ fn download(
         output.write_all(&block[..count])?;
         downloaded += count as u64;
         if last_update.elapsed() >= Duration::from_secs(1) {
-            report(downloaded);
+            report(downloaded)?;
             last_update = Instant::now();
         }
     }
@@ -433,8 +446,7 @@ fn download(
         bail!("SHA-256 mismatch for {name}; rejected download");
     }
     fs::rename(partial, path)?;
-    progress("Download checked");
-    Ok(())
+    progress("Download checked")
 }
 
 fn extract_runtime(archive: &Path, runtime: &Path) -> Result<()> {
@@ -809,12 +821,16 @@ pub fn install_variant(
     let lock = setup_lock(&root, "setup.lock")?;
     lock.try_lock().context("Speech setup is already running")?;
     let client = client()?;
+    let report = |message: &str| {
+        progress(message);
+        Ok(())
+    };
     install_from(
         &root,
         &specification,
         &shipped_worker,
         again,
-        |url, path, expected| download(&client, url, path, expected, &progress),
+        |url, path, expected| download(&client, url, path, expected, &report),
         &progress,
     )
 }
@@ -1749,7 +1765,10 @@ mod tests {
             &url,
             &path,
             "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
-            &|report| reports.borrow_mut().push(report.to_owned()),
+            &|report| {
+                reports.borrow_mut().push(report.to_owned());
+                Ok(())
+            },
         )
         .unwrap();
         source.join().unwrap();
@@ -1759,5 +1778,41 @@ mod tests {
         );
         assert_eq!(fs::read(path).unwrap(), b"hello world");
         assert!(!root.path().join("asset.part").exists());
+    }
+
+    #[test]
+    fn a_download_stops_when_it_is_no_longer_wanted() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("asset");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let source = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhello").unwrap();
+            thread::sleep(Duration::from_millis(1200));
+            let _ = write!(stream, " you");
+            let _ = stream.read(&mut [0]);
+        });
+        let calls = std::cell::Cell::new(0);
+        let error = download(
+            &Client::builder().no_proxy().build().unwrap(),
+            &url,
+            &path,
+            "unused",
+            &|_| {
+                calls.set(calls.get() + 1);
+                ensure!(calls.get() < 3, "Not wanted");
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        source.join().unwrap();
+        assert_eq!(error.to_string(), "Not wanted");
+        assert!(!path.exists() && partial(&path).exists());
     }
 }

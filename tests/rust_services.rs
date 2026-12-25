@@ -156,7 +156,11 @@ fn check_ready_install_gets_the_session_file(root: &Path) {
     let mut saved = values.clone();
     saved.fix_grammar = false;
     saved.save().unwrap();
+    let grammar = setup::grammar_dir(&values);
+    fs::create_dir(&grammar).unwrap();
+    fs::write(grammar.join("model.onnx.part"), b"half").unwrap();
     assert!(!setup::install_grammar(&values, |message| panic!("{message}")).unwrap());
+    assert!(!grammar.join("model.onnx.part").exists());
     fs::remove_dir_all(hype_flow::config::config_dir()).unwrap();
 
     let data = hype_flow::config::data_dir();
