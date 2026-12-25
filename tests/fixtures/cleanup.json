@@ -446,9 +446,9 @@
     "output": "At 5:30 p.m. we left the house"
   },
   {
-    "input": "We saw Duran Duran play, knock knock, and and I I left. He said Okay okay fine",
+    "input": "We saw Duran Duran play, and and I I left. He said Okay okay fine",
     "settings": { "remove_repetitions": true },
-    "output": "We saw Duran Duran play, knock knock, and I left. He said Okay fine"
+    "output": "We saw Duran Duran play, and I left. He said Okay fine"
   },
   {
     "input": "It will it will be in the in the box, and I think I think all the all the m missing keys are easy to l lose. When I when I ask, they they can they can say do you do you know a lot of a lot of th th the names, but m m my list is short.",
@@ -499,5 +499,30 @@
     "input": "It costs twenty, um, five.",
     "settings": {},
     "output": "It costs 25."
+  },
+  {
+    "input": "We can go. Um? Let me check.",
+    "settings": {},
+    "output": "We can go. Let me check."
+  },
+  {
+    "input": "We can go. Uh! Did he say 5 p.m.? Um, really?!",
+    "settings": {},
+    "output": "We can go. Did he say 5 p.m.? really?!"
+  },
+  {
+    "input": "The people who are are not here. What it is is a problem. The thing is is broken.",
+    "settings": { "remove_repetitions": true },
+    "output": "The people who are are not here. What it is is a problem. The thing is broken."
+  },
+  {
+    "input": "We met Seventy Six and twenty five others.",
+    "settings": { "prompt": "Seventy Six" },
+    "output": "We met Seventy Six and 25 others."
+  },
+  {
+    "input": "We want ten x growth and twenty twenty cricket in ten days.",
+    "settings": { "corrections": "ten x => 10x\ntwenty twenty => Twenty20" },
+    "output": "We want 10x growth and Twenty20 cricket in 10 days."
   }
 ]

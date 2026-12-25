@@ -72,7 +72,7 @@ static NOISE_TAGS: LazyLock<Regex> = LazyLock::new(|| {
 static PUNCTUATION_SPACES: LazyLock<FancyRegex> =
     LazyLock::new(|| FancyRegex::new(r" +([,;:!?]|\.(?![\p{L}\p{N}]))").unwrap());
 static EMPTY_SENTENCE: LazyLock<FancyRegex> =
-    LazyLock::new(|| FancyRegex::new(r"(?<!\.)([.!?]) ?\.(?![.\p{L}\p{N}])").unwrap());
+    LazyLock::new(|| FancyRegex::new(r"(?<!\.)([.!?])(?: ?\.| [!?])(?![.\p{L}\p{N}])").unwrap());
 
 pub(crate) fn corrections(value: &str) -> Result<Vec<(String, String)>> {
     ensure!(
@@ -484,6 +484,10 @@ fn near_misses(
                 word_keys[index..end]
                     .iter()
                     .any(|word| !allowed.contains(word))
+            }) || reserved.is_some_and(|reserved| {
+                word_keys[index..end]
+                    .iter()
+                    .any(|word| reserved.contains(word))
             }) {
                 continue;
             }
@@ -504,12 +508,8 @@ fn near_misses(
                 && (score == 0.0 && reserved.is_none() || {
                     let known = known.get_or_init(crate::learned::known_words);
                     !known.contains(&format!("\n{candidate}\n"))
-                        && reserved.is_none_or(|reserved| {
-                            !word_keys[index..end]
-                                .iter()
-                                .any(|word| reserved.contains(word))
-                                && !all_known(words[index..end].iter().copied(), known)
-                        })
+                        && (reserved.is_none()
+                            || !all_known(words[index..end].iter().copied(), known))
                 })
             {
                 best = Some((end, word));
@@ -577,7 +577,11 @@ fn remove_repetitions(
                     .iter()
                     .any(|start| again.starts_with(start))
                 || listed(CLAUSE_OPENERS, 1)
-                || listed(QUESTION_WORDS, 4));
+                || listed(QUESTION_WORDS, 4))
+            || matches!(
+                first_word.as_str(),
+                "is" | "are" | "was" | "were" | "do" | "does" | "did"
+            ) && listed(QUESTION_WORDS, 4);
         let saved = vocabulary
             .iter()
             .any(|(term, _)| term == first_word.as_str());
@@ -611,6 +615,7 @@ struct Compiled {
     vocabulary_rules: Option<Replacements>,
     replacements: Option<Replacements>,
     learned_rules: Option<Replacements>,
+    spelled: Option<FancyRegex>,
     reserved: HashSet<String>,
     filters: Option<FancyRegex>,
 }
@@ -657,6 +662,15 @@ fn compiled(
         })
         .transpose()?
         .flatten();
+    let spelled = rules.iter().chain(vocabulary).map(|(key, _)| key.as_str());
+    let spelled = spelled.filter(|key| {
+        let mut words = key.split(|character: char| !character.is_alphanumeric());
+        values.auto_correct && words.any(|word| crate::itn::number_words().contains(word))
+    });
+    let spelled = match pattern(spelled) {
+        Some(pattern) => Some(FancyRegex::new(&pattern)?),
+        None => None,
+    };
     let filters = if values.filter_words
         && let Some(pattern) = pattern(blocked.iter().map(String::as_str))
     {
@@ -674,6 +688,7 @@ fn compiled(
         vocabulary_rules,
         replacements,
         learned_rules,
+        spelled,
         filters,
     });
     *cache = Some((key, compiled.clone()));
@@ -734,6 +749,7 @@ pub fn process_with_confidence(
         vocabulary_rules,
         replacements,
         learned_rules,
+        spelled,
         reserved,
         filters,
     } = &*compiled;
@@ -794,7 +810,16 @@ pub fn process_with_confidence(
             text = kept;
         }
         if values.format_numbers {
-            text = crate::itn::apply(&text);
+            let mut written = String::with_capacity(text.len());
+            let mut end = 0;
+            for matched in spelled.iter().flat_map(|spelled| spelled.find_iter(&text)) {
+                let matched = matched?;
+                written.push_str(&crate::itn::apply(&text[end..matched.start()]));
+                written.push_str(matched.as_str());
+                end = matched.end();
+            }
+            written.push_str(&crate::itn::apply(&text[end..]));
+            text = written;
         }
         if let Some(replacements) = &vocabulary_rules {
             text = replacements.apply(&text)?;
@@ -843,12 +868,14 @@ pub fn process_with_confidence(
             &segment[start + body.len()..]
         );
         let text = HORIZONTAL_SPACES.replace_all(&text, " ");
-        let text = PUNCTUATION_SPACES.try_replacen(&text, 0, "$1")?;
-        Ok(if removed {
-            EMPTY_SENTENCE.try_replacen(&text, 0, "$1")?.into_owned()
+        let text = if removed {
+            EMPTY_SENTENCE.try_replacen(&text, 0, "$1")?
         } else {
-            text.into_owned()
-        })
+            text
+        };
+        Ok(PUNCTUATION_SPACES
+            .try_replacen(&text, 0, "$1")?
+            .into_owned())
     };
 
     let mut result = String::with_capacity(text.len());
