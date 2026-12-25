@@ -36,7 +36,7 @@ fn main() -> gtk::glib::ExitCode {
                 });
                 loop_.run();
             }
-            gtk::glib::ExitCode::FAILURE
+            gtk::glib::ExitCode::from(hype_flow::service::DO_NOT_RESTART)
         }
     }
 }

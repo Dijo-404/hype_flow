@@ -103,8 +103,8 @@ Its fixture now waits for at least 350 ms of captured audio before expecting
 delivery, satisfying the new 300 ms production minimum.
 Release compilation also passed. CI builds GTK4 layer-shell from pinned commit
 `69ad9a02a8c31ac2d3db6710f43b3d8434559e46`, because the selected Ubuntu 24.04
-image lacks that GTK4 package. The source-build commands passed locally; the
-hosted workflow has not been run.
+image lacks that GTK4 package. The hosted workflow runs on every push and pull
+request.
 
 ## Public benchmark
 

@@ -8,6 +8,7 @@ use std::{
 
 const UNIT: &str = "HypeFlow.service";
 const INSIDE: &str = "HYPE_FLOW_SERVICE";
+pub const DO_NOT_RESTART: u8 = 78;
 
 pub fn inside() -> bool {
     env::var_os(INSIDE).is_some()
@@ -65,5 +66,12 @@ mod tests {
             Path::new("/home/me/hype_flow/target/debug/hype-flow")
         ));
         assert!(!unit_runs("", Path::new("/home/me/.local/bin/hype-flow")));
+    }
+
+    #[test]
+    fn only_a_failed_start_blocks_the_restart() {
+        let line = format!("\nRestartPreventExitStatus={DO_NOT_RESTART}\n");
+        assert!(include_str!("../tools/install.sh").contains(&line));
+        assert_ne!(i32::from(DO_NOT_RESTART), libc::EXIT_FAILURE);
     }
 }
