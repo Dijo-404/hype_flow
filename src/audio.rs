@@ -651,7 +651,7 @@ impl Recorder {
             if capture.target == target {
                 let mut state = capture.state.lock().unwrap();
                 if !state.closed && state.expires.is_some_and(|expiry| expiry > Instant::now()) {
-                    session.pcm.extend(state.ring.drain(..));
+                    session.pcm.append(&mut state.ring);
                     if let Some(spool) = &mut session.spool
                         && let Err(error) = spool.write_all(session.pcm.make_contiguous())
                     {

@@ -284,7 +284,7 @@ fn digits(sentence: &str) -> String {
         .map(|(_, w)| normalize_word(w).trim_end_matches('.').to_string())
         .collect();
     let at = |i: usize| bare.get(i).map_or("", String::as_str);
-    let before = |i: usize, back: usize| i.checked_sub(back).map_or("", &at);
+    let before = |i: usize, back: usize| i.checked_sub(back).map_or("", at);
     let is_number = |i: usize| number_words().contains(at(i));
     let is_digits = |i: usize| !at(i).is_empty() && at(i).chars().all(|c| c.is_ascii_digit());
     let open = |i: usize| words[i].1.ends_with(char::is_alphanumeric);
