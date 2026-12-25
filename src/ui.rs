@@ -1782,19 +1782,20 @@ impl Home {
         }
     }
 
-    fn stay(&self) {
+    fn stay(self: &Rc<Self>) {
         let Some((how, warned)) = self.leaving.get() else {
             return;
         };
         if warned {
-            self.left();
+            let home = self.clone();
+            glib::idle_add_local_once(move || home.left());
             return;
         }
         self.leaving.set(Some((how, true)));
         let reason = if self.downloading.get() {
             "Your changes cannot be saved until the download finishes.".into()
         } else if self.notice_shown() {
-            self.notice.label()
+            format!("{}.", self.notice.label().trim_end_matches('.'))
         } else {
             "Your changes are not saved.".into()
         };

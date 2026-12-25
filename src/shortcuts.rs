@@ -193,8 +193,13 @@ fn named_in(path: &Path, visited: &mut HashSet<PathBuf>) -> Option<bool> {
         return Some(false);
     }
     let content = fs::read_to_string(path).ok()?;
-    let lower = content.to_lowercase();
-    if lower.contains("hype-flow") || lower.contains("dev.hype.flow") {
+    let starts = |line: &str| {
+        let line = line.trim_start().to_lowercase();
+        !line.starts_with("//")
+            && (line.contains("hype-flow") || line.contains("dev.hype.flow"))
+            && (line.contains("toggle") || line.contains("press"))
+    };
+    if content.lines().any(starts) {
         return Some(true);
     }
     let includes = content
@@ -451,6 +456,13 @@ mod tests {
         .unwrap();
         fs::write(folder.path().join("parts/binds.kdl"), binds).unwrap();
         assert_eq!(on(binds), Some(true));
+        for text in [
+            "// Alt+Space { spawn \"hype-flow\" \"--toggle\"; }",
+            "spawn-at-startup \"hype-flow\" \"--background\"",
+            "layer-rule { match namespace=\"^hype-flow$\"; }",
+        ] {
+            assert_eq!(on(text), Some(false), "{text}");
+        }
         assert_eq!(on("binds {}\ninclude \"config.kdl\""), Some(false));
         assert_eq!(on("include \"parts/more.kdl\""), Some(true));
         assert_eq!(

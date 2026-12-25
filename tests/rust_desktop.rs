@@ -401,6 +401,8 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert!(!home.notice.is_mapped());
     assert_eq!(home.badge.text(), "Ready");
     home.open("shortcuts");
+    let binds = "Alt+Space { spawn \"hype-flow\" \"--toggle\"; }";
+    std::fs::write(niri.with_file_name("hype-flow.kdl"), binds).unwrap();
     for (config, badge, action, primary) in [
         ("binds {}", "Setup needed", "Turn on", true),
         ("include \"hype-flow.kdl\"", "Ready", "Set up again", false),
@@ -697,7 +699,10 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
         assert_eq!(switch("trailing_space").is_active(), active);
     }
     let hidden = || !home.window.is_visible();
-    let close = || press(gdk::Key::w, gdk::ModifierType::CONTROL_MASK);
+    let close = || {
+        press(gdk::Key::w, gdk::ModifierType::CONTROL_MASK);
+        settle();
+    };
     switch("trailing_space").set_active(true);
     close();
     assert!(saved.borrow().last().unwrap().trailing_space);
@@ -736,6 +741,16 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert!(hidden());
     home.window.present();
     settle();
+    let quits = || actions.borrow().iter().any(|action| action == "quit");
+    home.show_save("saving");
+    press(gdk::Key::q, gdk::ModifierType::CONTROL_MASK);
+    home.fail("Alt+Space is already used.");
+    home.not_saved();
+    assert!(warned() && home.notice.text().contains("used. Quit again"));
+    home.not_saved();
+    assert!(!quits(), "quit must wait until the caller is done");
+    settle();
+    assert!(quits());
     names.set_text("");
     accept.set(true);
     home.show_save("saving");
