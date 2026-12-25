@@ -62,12 +62,7 @@ fn check_alignment(home: &Home, place: &str) {
     let edges = |widget: &gtk::Widget| {
         let bounds = widget.compute_bounds(&home.window).unwrap();
         let (left, top) = (bounds.x(), bounds.y());
-        (
-            left,
-            left + bounds.width(),
-            top + bounds.height() / 2.0,
-            top + bounds.height(),
-        )
+        (left, left + bounds.width(), top + bounds.height() / 2.0)
     };
     let same = |name: &str, found: f32, expected: f32| {
         assert!(
@@ -80,7 +75,7 @@ fn check_alignment(home: &Home, place: &str) {
         .iter()
         .filter(|widget| widget.has_css_class("settings-panel"))
         .collect();
-    let (left, right, _, _) = edges(panels[0]);
+    let (left, right, _) = edges(panels[0]);
     same("page title", edges(home.title.upcast_ref()).0, left);
     same("status text", edges(home.status.upcast_ref()).0, left);
     same("status word", edges(home.badge.upcast_ref()).1, right);
@@ -125,15 +120,18 @@ fn check_alignment(home: &Home, place: &str) {
             continue;
         }
         let control = row.last_child().unwrap();
-        let (start, end, middle, _) = edges(&control);
+        let (start, end, _) = edges(&control);
         same(&format!("{name} control"), end, right - 16.0);
         assert!(
             start > left + 16.0,
             "{place}: {name} control covers its text"
         );
-        if labels.len() == 1 {
-            same(&format!("{name} centre"), edges(&text).2, middle);
-        }
+        let inside = descendants(&control).pop().unwrap();
+        let line = match labels.as_slice() {
+            [title] => title.upcast_ref(),
+            _ => &text,
+        };
+        same(&format!("{name} centre"), edges(line).2, edges(&inside).2);
     }
 }
 
@@ -196,17 +194,21 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     });
     let shot = |name: &str| {
         if let Some((directory, paintable)) = &captures {
-            draw(&home.window);
-            let snapshot = gtk::Snapshot::new();
-            paintable.snapshot(
-                &snapshot,
-                f64::from(home.window.width()),
-                f64::from(home.window.height()),
-            );
+            let drawn = std::iter::repeat_with(|| {
+                draw(&home.window);
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(
+                    &snapshot,
+                    f64::from(home.window.width()),
+                    f64::from(home.window.height()),
+                );
+                snapshot.to_node()
+            });
+            let node = drawn.take(5).flatten().next().unwrap();
             home.window
                 .renderer()
                 .unwrap()
-                .render_texture(snapshot.to_node().unwrap(), None)
+                .render_texture(node, None)
                 .save_to_png(directory.join(format!("{name}.png")))
                 .unwrap();
         }
@@ -433,6 +435,11 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     save_names("++, WhatsApp, Niri");
     click("Start");
     shows("Word 1 of 2");
+    draw(&home.window);
+    settle();
+    let record = button(home.stack.upcast_ref(), "Record").unwrap();
+    let bounds = record.compute_bounds(&home.stack).unwrap();
+    assert!(bounds.y() + bounds.height() <= home.stack.height() as f32);
     for reading in ["What's up?", "", "WhatsApp.", "what's up"] {
         shows("say only “WhatsApp”");
         click("Record");
@@ -528,6 +535,19 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     click("Remove");
     click("Remove");
     assert_eq!(saved.borrow().last().unwrap().corrections, "");
+    let before = saved.borrow().last().unwrap().clone();
+    let rules: Vec<_> = (0..8)
+        .map(|index| format!("wrong {index} => Right {index}"))
+        .collect();
+    home.saved(Config {
+        corrections: rules.join("\n"),
+        ..before.clone()
+    });
+    shows("3 more");
+    check_alignment(&home, "vocabulary with many corrections");
+    click("Show all");
+    shows("Right 0");
+    home.saved(before);
     home.open("advanced");
     settle();
     click("Delete…");

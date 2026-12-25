@@ -1020,6 +1020,18 @@ impl Home {
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .child(&view)
                 .build();
+            let owner = window.downgrade();
+            scroll.vadjustment().connect_upper_notify(move |_| {
+                let owner = owner.clone();
+                glib::idle_add_local_once(move || {
+                    let window = owner.upgrade();
+                    if let Some(widget) =
+                        window.and_then(|window| gtk::prelude::GtkWindowExt::focus(&window))
+                    {
+                        show_whole_row(&widget);
+                    }
+                });
+            });
             stack.add_named(&scroll, Some(name));
             page
         });
