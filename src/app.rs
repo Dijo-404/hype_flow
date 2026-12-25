@@ -615,7 +615,7 @@ impl AppState {
                 anyhow::ensure!(!cancelled(), "Speech inference cancelled");
                 engine.ensure_scoped(recording_epoch, &cancelled)?;
                 let (committed, _) = committed.finish(&pcm, |tail| {
-                    engine.transcribe_detailed_scoped(tail, recording_epoch, &cancelled)
+                    engine.transcribe_detailed_scoped(tail, recording_epoch, &|| false)
                 })?;
                 let silent = committed.text.is_empty() && !pcm.iter().any(|byte| *byte != 0);
                 let (raw, text, note) =
