@@ -24,7 +24,7 @@ anyhow = "1"
 async-channel = { version = "2", optional = true }
 bzip2 = "0.5"
 fancy-regex = "0.16"
-gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"], optional = true }
 gtk4-layer-shell = { version = "=0.8.1", optional = true }
 hound = "3.5"
 libc = "0.2"

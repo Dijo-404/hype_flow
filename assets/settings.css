@@ -1,402 +1,357 @@
-@define-color hf_window #1c1c1e;
-@define-color hf_sidebar #262628;
-@define-color hf_group #252527;
-@define-color hf_control #3a3a3c;
-@define-color hf_control_hover #444446;
-@define-color hf_field #1a1a1c;
-@define-color hf_popover #2c2c2e;
-@define-color hf_separator alpha(white, 0.07);
-@define-color hf_hairline alpha(white, 0.1);
-@define-color hf_text alpha(white, 0.88);
-@define-color hf_muted alpha(white, 0.56);
-@define-color hf_accent #0a84ff;
-@define-color hf_accent_fill #1a6fd8;
-@define-color hf_success #30d158;
-@define-color hf_destructive #ff6961;
+:root {
+  --canvas: #0a0a0a;
+  --card: #0f0f0f;
+  --field: #1d1d1d;
+  --pill: #1e293a;
+  --pill-hover: #29374d;
+  --pill-pressed: #17202e;
+  --white-hover: #e2e2e2;
+  --white-pressed: #c6c6c6;
+  --glow: rgba(37, 65, 99, 0.55);
+  --accent: #4176e6;
+  --selection: rgba(65, 118, 230, 0.55);
+  --text: #ffffff;
+  --muted: #949494;
+  --disabled: rgba(255, 255, 255, 0.35);
+  --error: #ff8f87;
+  --error-outline: rgba(255, 143, 135, 0.4);
+  --hairline: rgba(255, 255, 255, 0.06);
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(255, 255, 255, 0.1);
+  --outline: rgba(255, 255, 255, 0.15);
+  --track: rgba(255, 255, 255, 0.18);
+  --bar: rgba(15, 15, 15, 0.93);
+  --display-font: "Montserrat", "Noto Sans", sans-serif;
+  --text-font: "DM Sans", "Noto Sans", sans-serif;
+  --title-size: 18pt;
+  --heading-size: 11.25pt;
+  --body-size: 10.5pt;
+  --detail-size: 9.75pt;
+  --small-size: 9pt;
+  --body-line: 15pt;
+  --detail-line: 13.5pt;
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --control-height: 32px;
+  --button-width: 104px;
+  --wide-control: 240px;
+  --compact-control: 204px;
+  --pill-radius: 999px;
+  --card-radius: 16px;
+  --field-radius: 10px;
+}
 
 #hype-settings {
-  background: @hf_window;
-  color: @hf_text;
-  font-family: "Noto Sans", sans-serif;
-  font-size: 13px;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--text-font);
+  font-size: var(--body-size);
 }
 #hype-settings label {
-  color: @hf_text;
+  color: var(--text);
+  line-height: var(--body-line);
 }
 #hype-settings .muted {
-  color: @hf_muted;
-  font-size: 12px;
+  color: var(--muted);
+  font-size: var(--detail-size);
+  line-height: var(--detail-line);
 }
 #hype-settings label.error {
-  color: @hf_destructive;
+  color: var(--error);
 }
 
 #settings-sidebar {
-  background: @hf_sidebar;
-  border: 1px solid @hf_hairline;
-  border-radius: 10px;
-  margin: 8px 0 8px 8px;
-  padding: 10px 8px;
+  background: var(--card);
+  border-right: 1px solid var(--hairline);
+  padding: var(--space-12) var(--space-8);
 }
-#hype-settings .traffic-lights {
-  padding: 2px 8px 6px;
+#hype-settings .window-buttons {
+  padding: 0 var(--space-8) var(--space-16);
 }
-#hype-settings button.traffic {
-  min-width: 12px;
-  min-height: 12px;
+#hype-settings button.window-button {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
-  border-radius: 999px;
-  border: 1px solid rgba(0, 0, 0, 0.25);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  font-size: 9px;
-  font-weight: 800;
-  transition: background-color 120ms ease-out;
 }
-#hype-settings button.traffic label {
-  color: transparent;
-  transition: color 120ms ease-out;
-  margin: -1px 0;
+#hype-settings button.window-button:hover {
+  background: var(--hover);
+  color: var(--text);
 }
-#hype-settings button.traffic:hover label {
-  color: rgba(0, 0, 0, 0.6);
-}
-#hype-settings button.traffic.close {
-  background: #ff5f57;
-}
-#hype-settings button.traffic.close:active {
-  background: #d94a43;
-}
-#hype-settings button.traffic.zoom {
-  background: #28c840;
-}
-#hype-settings button.traffic.zoom:active {
-  background: #1fa533;
+#hype-settings.compact .window-buttons {
+  padding: 0 0 var(--space-16);
 }
 #hype-settings .brand {
-  margin: 0 5px 2px;
+  padding: 0 var(--space-8) var(--space-16);
 }
 #hype-settings .brand-name {
-  font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 #settings-navigation {
   background: transparent;
 }
 #settings-navigation row {
-  margin: 1px 0;
-  padding: 5px 8px;
-  border-radius: 6px;
+  color: var(--muted);
+  min-height: 24px;
+  margin-bottom: var(--space-4);
+  padding: var(--space-8);
+  border-radius: var(--field-radius);
   transition: background-color 120ms ease-out;
 }
+#settings-navigation row .icon,
+#hype-settings .brand image {
+  min-width: 24px;
+}
 #settings-navigation row label {
-  color: @hf_text;
-  font-size: 13px;
+  color: inherit;
 }
 #settings-navigation row:hover {
-  background: alpha(white, 0.06);
-}
-#settings-navigation row:active:not(:selected) {
-  background: alpha(white, 0.1);
-  transition: none;
+  background: var(--hover);
 }
 #settings-navigation row:selected {
-  background: @hf_accent_fill;
+  background: var(--selected);
+  color: var(--text);
   transition: none;
 }
-#settings-navigation row:selected label {
-  color: white;
-}
 #settings-navigation row:focus-visible {
-  outline: 2px solid alpha(@hf_accent, 0.7);
+  outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-#settings-navigation row:selected:focus-visible {
-  outline-color: alpha(white, 0.75);
-}
-
-#hype-settings image.tile {
-  color: white;
-  padding: 4px;
-  border-radius: 6px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
-}
-#hype-settings image.tile.gray {
-  background: linear-gradient(180deg, #a2a2a7, #7c7c81);
-}
-#hype-settings image.tile.blue {
-  background: linear-gradient(180deg, #3d9bff, #0a6fe0);
-}
-#hype-settings image.tile.orange {
-  background: linear-gradient(180deg, #ffb340, #f08c00);
-}
-#hype-settings image.tile.green {
-  background: linear-gradient(180deg, #4cdc72, #24b04a);
-}
-#hype-settings image.tile.indigo {
-  background: linear-gradient(180deg, #7d7bf0, #4f4cd8);
-}
-#hype-settings image.tile.graphite {
-  background: linear-gradient(180deg, #636366, #48484a);
-}
-#settings-navigation row:selected image.tile {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 0 0 1px alpha(white, 0.4);
 }
 
 #settings-content {
-  background: transparent;
+  background: radial-gradient(
+    ellipse 520px 220px at 30% 0,
+    var(--glow),
+    transparent
+  );
 }
 #hype-settings .page-header {
-  padding: 14px 24px 8px;
+  padding: var(--space-16) var(--space-24) var(--space-12);
 }
 #hype-settings .page-title {
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.3px;
+  font-family: var(--display-font);
+  font-size: var(--title-size);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: normal;
 }
 #hype-settings .status-dot {
-  min-width: 7px;
-  min-height: 7px;
-  border-radius: 999px;
+  background: var(--text);
+  min-width: 8px;
+  min-height: 8px;
+  margin-top: 2px;
+  border-radius: var(--pill-radius);
   transition: background-color 150ms ease-out;
 }
-#hype-settings .status-dot.ok {
-  background: @hf_success;
-}
 #hype-settings .status-dot.busy {
-  background: @hf_accent;
+  background: var(--accent);
 }
 #hype-settings .status-dot.error {
-  background: @hf_destructive;
+  background: var(--error);
 }
 #hype-settings .settings-page {
-  padding: 8px 24px 24px;
+  padding: var(--space-8) var(--space-24) var(--space-24);
+}
+#hype-settings .notice {
+  background: var(--card);
+  border: 1px solid var(--error-outline);
+  border-radius: var(--card-radius);
+  color: var(--error);
+  margin: 0 var(--space-24) var(--space-12);
+  padding: var(--space-8) 15px;
 }
 
 #hype-settings .section-title {
-  font-size: 13px;
-  font-weight: 600;
-  margin: 16px 16px 0;
-}
-#hype-settings .section-title:first-child {
-  margin-top: 0;
-}
-#hype-settings .settings-page > label.muted {
-  margin: 0 16px;
+  font-size: var(--heading-size);
+  font-weight: 500;
 }
 #hype-settings .settings-panel {
-  background: @hf_group;
-  border: 1px solid @hf_hairline;
-  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--card-radius);
 }
 #hype-settings .setting-row {
-  margin-left: 15px;
-  padding: 8px 15px 8px 0;
-}
-#hype-settings .panel-body {
-  padding-bottom: 12px;
+  margin: 0 15px;
+  padding: var(--space-12) 0;
 }
 #hype-settings .setting-row + .setting-row,
-#hype-settings .setting-row + box:not(.setting-row) > :first-child,
-#hype-settings .settings-panel > box + box > .setting-row:first-child {
-  border-top: 1px solid @hf_separator;
+#hype-settings .settings-panel > .part:not(:first-child) > .setting-row {
+  border-top: 1px solid var(--hairline);
 }
 #hype-settings .setting-row > dropdown {
-  min-width: 184px;
+  min-width: var(--wide-control);
 }
-#hype-settings .setting-row > dropdown > button {
-  padding-right: 8px;
+#hype-settings.compact .setting-row > dropdown {
+  min-width: var(--compact-control);
 }
-#hype-settings .setting-row > dropdown > button > box {
-  border-spacing: 4px;
+#hype-settings .setting-row > button.wide {
+  min-width: calc(var(--wide-control) - 34px);
+}
+#hype-settings.compact .setting-row > button.wide {
+  min-width: calc(var(--compact-control) - 34px);
 }
 #hype-settings stack > scrolledwindow > undershoot.top {
-  border-top: 1px solid @hf_separator;
+  border-top: 1px solid var(--hairline);
 }
 
 #hype-settings button {
-  background: @hf_control;
+  background: var(--pill);
   background-image: none;
-  border: none;
-  border-radius: 6px;
-  color: @hf_text;
-  box-shadow: inset 0 1px 0 alpha(white, 0.08);
+  border: 1px solid var(--outline);
+  border-radius: var(--pill-radius);
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 500;
   text-shadow: none;
   -gtk-icon-shadow: none;
-  min-height: 20px;
+  min-height: calc(var(--control-height) - 2px);
   min-width: 0;
-  padding: 4px 12px;
-  font-size: 13px;
+  padding: 0 var(--space-16);
   transition:
     background-color 100ms ease-out,
-    box-shadow 100ms ease-out,
     opacity 120ms ease-out;
 }
+#hype-settings button label {
+  color: inherit;
+}
+#hype-settings button.action {
+  min-width: calc(var(--button-width) - 34px);
+}
 #hype-settings button:hover {
-  background: @hf_control_hover;
+  background: var(--pill-hover);
 }
 #hype-settings button:active {
-  background: #2e2e30;
-  box-shadow: none;
+  background: var(--pill-pressed);
   transition: none;
 }
 #hype-settings button.primary {
-  background: @hf_accent_fill;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
-}
-#hype-settings button.primary label {
-  color: white;
-  font-weight: 500;
+  background: var(--text);
+  border-color: transparent;
+  color: var(--canvas);
 }
 #hype-settings button.primary:hover {
-  background: #2075de;
+  background: var(--white-hover);
 }
 #hype-settings button.primary:active {
-  background: #155fc0;
+  background: var(--white-pressed);
 }
-#hype-settings button.destructive-action label {
-  color: #ff938c;
+#hype-settings button.quiet {
+  background: transparent;
+}
+#hype-settings button.quiet:hover {
+  background: var(--hover);
+}
+#hype-settings button.live {
+  border-color: var(--accent);
+}
+#hype-settings button.destructive-action {
+  color: var(--error);
 }
 #hype-settings button:disabled {
-  background: alpha(white, 0.06);
-  box-shadow: none;
+  background: var(--hover);
+  border-color: transparent;
+  color: var(--disabled);
 }
-#hype-settings button:disabled label,
-#hype-settings button.primary:disabled label,
-#hype-settings popover modelbutton:disabled label {
-  color: alpha(white, 0.3);
+#hype-settings dropdown > button {
+  padding-right: var(--space-12);
 }
-#hype-settings button.saved,
-#hype-settings button.primary.saved {
-  background: alpha(@hf_success, 0.16);
-}
-#hype-settings button.saved label,
-#hype-settings button.primary.saved label {
-  color: @hf_success;
+#hype-settings dropdown > button > box {
+  border-spacing: var(--space-4);
 }
 
 #hype-settings button:focus-visible,
 #hype-settings switch:focus-visible {
-  outline: 2px solid alpha(@hf_accent, 0.7);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-#hype-settings entry {
-  background: @hf_field;
-  border: 1px solid @hf_hairline;
-  border-radius: 6px;
+#hype-settings entry,
+#hype-settings .text-editor {
+  background: var(--field);
+  border: 1px solid var(--hairline);
+  border-radius: var(--field-radius);
   box-shadow: none;
-  color: @hf_text;
-  caret-color: @hf_accent;
-  padding: 4px 8px;
-  min-height: 18px;
+  color: var(--text);
+  caret-color: var(--accent);
   transition: border-color 100ms ease-out;
 }
-
+#hype-settings entry {
+  padding: 0 var(--space-12);
+  min-height: calc(var(--control-height) - 2px);
+}
 #hype-settings entry:focus-within,
-#hype-settings spinbutton:focus-within,
 #hype-settings .text-editor:focus-within {
   outline: none;
-  border-color: @hf_accent;
+  border-color: var(--accent);
+}
+#hype-settings .text-editor.invalid {
+  border-color: var(--error);
 }
 #hype-settings text selection {
-  background: alpha(@hf_accent, 0.55);
-  color: white;
-}
-
-#hype-settings switch {
-  background: alpha(white, 0.16);
-  border: none;
-  border-radius: 999px;
-  min-width: 34px;
-  min-height: 20px;
-  transition: background-color 80ms ease-out;
-}
-#hype-settings switch:checked {
-  background: @hf_accent_fill;
-}
-#hype-settings switch slider {
-  background: #f5f5f7;
-  border: none;
-  border-radius: 999px;
-  box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.45),
-    0 0 0 1px rgba(0, 0, 0, 0.15);
-  min-height: 16px;
-  min-width: 16px;
-  margin: 2px;
-}
-#hype-settings switch:disabled,
-#hype-settings entry:disabled,
-#hype-settings spinbutton:disabled,
-#hype-settings .text-editor:disabled {
-  opacity: 0.45;
-}
-
-#hype-settings .settings-footer {
-  padding: 8px 24px;
-  min-height: 36px;
-  border-top: 1px solid @hf_separator;
-}
-#hype-settings .settings-footer button {
-  min-width: 93px;
-}
-#hype-settings .settings-footer button.clean {
-  opacity: 0;
-}
-
-#hype-settings .text-editor {
-  background: @hf_field;
-  border: 1px solid @hf_hairline;
-  border-radius: 6px;
-  transition: border-color 100ms ease-out;
+  background: var(--selection);
+  color: var(--text);
 }
 #hype-settings textview,
 #hype-settings textview text {
   background: transparent;
-  color: @hf_text;
-  caret-color: @hf_accent;
-  font-family: "Noto Sans", sans-serif;
-  font-size: 13px;
+  color: var(--text);
+  caret-color: var(--accent);
+  font-family: var(--text-font);
+  font-size: var(--body-size);
+  line-height: var(--body-line);
 }
 
-#hype-settings spinbutton {
-  background: @hf_field;
-  color: @hf_text;
-  border: 1px solid @hf_hairline;
-  border-radius: 6px;
+#hype-settings switch {
+  background: var(--track);
+  border: none;
+  border-radius: var(--pill-radius);
+  min-width: 44px;
+  min-height: 22px;
+  transition: background-color 80ms ease-out;
+}
+#hype-settings switch:checked {
+  background: var(--accent);
+}
+#hype-settings switch slider {
+  background: var(--text);
+  border: none;
+  border-radius: var(--pill-radius);
   box-shadow: none;
-  min-height: 26px;
-  transition: border-color 100ms ease-out;
+  min-height: 16px;
+  min-width: 16px;
+  margin: 3px;
 }
-#hype-settings spinbutton > text {
-  min-width: 34px;
-  padding: 0 4px 0 8px;
+#hype-settings switch:disabled,
+#hype-settings entry:disabled,
+#hype-settings .text-editor:disabled {
+  opacity: 0.45;
 }
-#hype-settings spinbutton > button {
-  background: transparent;
-  border-left: 1px solid @hf_hairline;
-  border-radius: 0;
-  box-shadow: none;
-  padding: 4px 8px;
-  color: @hf_muted;
+
+#hype-settings progressbar {
+  margin-top: var(--space-4);
 }
-#hype-settings spinbutton button:last-child {
-  border-radius: 0 5px 5px 0;
+#hype-settings progressbar > trough,
+#hype-settings progressbar > trough > progress {
+  background: var(--track);
+  border: none;
+  border-radius: var(--pill-radius);
+  margin: 0;
+  min-height: 4px;
 }
-#hype-settings spinbutton button:hover {
-  background: alpha(white, 0.06);
-  color: @hf_text;
+#hype-settings progressbar > trough > progress {
+  background: var(--accent);
 }
-#hype-settings spinbutton > button:active {
-  background: alpha(white, 0.14);
-  transition: none;
-}
-#hype-settings spinbutton > button:disabled {
-  background: transparent;
-  color: alpha(white, 0.3);
+
+#hype-settings .settings-footer {
+  padding: 0 var(--space-24);
+  min-height: 56px;
+  border-top: 1px solid var(--hairline);
 }
 
 #hype-settings scrollbar {
@@ -404,55 +359,47 @@
   border: none;
 }
 #hype-settings scrollbar slider {
-  background: alpha(white, 0.18);
+  background: var(--track);
   border: none;
-  border-radius: 999px;
+  border-radius: var(--pill-radius);
   min-width: 6px;
   min-height: 6px;
 }
 #hype-settings scrollbar slider:hover {
-  background: alpha(white, 0.3);
+  background: var(--disabled);
 }
 
 tooltip.background {
-  background: @hf_popover;
-  border: 1px solid @hf_hairline;
-  border-radius: 6px;
+  background: var(--field);
+  border: 1px solid var(--outline);
+  border-radius: var(--field-radius);
 }
 tooltip label {
-  color: alpha(white, 0.88);
-  font-size: 12px;
+  color: var(--text);
+  font-family: var(--text-font);
+  font-size: var(--small-size);
 }
 
-#hype-settings popover {
-  font-family: "Noto Sans", sans-serif;
-  font-size: 13px;
-  color: @hf_text;
-}
 #hype-settings popover > contents {
-  background: @hf_popover;
-  border: 1px solid @hf_hairline;
-  border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  padding: 4px;
+  background: var(--field);
+  border: 1px solid var(--outline);
+  border-radius: var(--card-radius);
+  box-shadow: none;
+  color: var(--text);
+  font-family: var(--text-font);
+  font-size: var(--body-size);
+  padding: var(--space-4);
 }
+#hype-settings popover listview,
 #hype-settings popover .view {
   background: transparent;
-}
-#hype-settings popover > arrow {
-  background: @hf_popover;
-  border: 1px solid @hf_hairline;
-}
-#hype-settings popover listview {
-  background: transparent;
-  color: @hf_text;
-  margin: 0;
+  color: var(--text);
 }
 #hype-settings popover listview > row {
-  color: @hf_text;
-  border-radius: 6px;
-  padding: 4px 8px;
+  border-radius: var(--space-12);
+  color: var(--text);
   outline: none;
+  padding: 6px var(--space-12);
 }
 #hype-settings popover listview > row:selected {
   background: transparent;
@@ -460,19 +407,16 @@ tooltip label {
 #hype-settings popover listview > row:hover,
 #hype-settings popover listview > row:focus-visible,
 #hype-settings popover modelbutton:selected {
-  background: @hf_accent_fill;
-  color: white;
+  background: var(--outline);
 }
-#hype-settings popover listview > row:hover label,
-#hype-settings popover listview > row:hover image,
-#hype-settings popover listview > row:focus-visible label,
-#hype-settings popover listview > row:focus-visible image,
-#hype-settings popover modelbutton:selected label {
-  color: white;
+#hype-settings popover modelbutton:disabled label {
+  color: var(--disabled);
 }
 #hype-settings popover separator {
-  background: @hf_hairline;
+  background: var(--hairline);
 }
-#hype-settings popover listview > row box {
-  border-spacing: 12px;
+
+#hype-flow {
+  background: transparent;
+  box-shadow: none;
 }

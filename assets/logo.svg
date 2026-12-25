@@ -2,7 +2,7 @@
   <title>Hype Flow</title>
   <defs>
     <linearGradient id="bg" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#5a8bff"/><stop offset="0.55" stop-color="#4b4cf2"/><stop offset="1" stop-color="#3a1fb8"/>
+      <stop offset="0" stop-color="#5f8ef2"/><stop offset="0.55" stop-color="#4176e6"/><stop offset="1" stop-color="#254fae"/>
     </linearGradient>
     <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
@@ -11,7 +11,7 @@
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.8"/><stop offset="0.6" stop-color="#ffffff"/>
     </linearGradient>
     <linearGradient id="caret" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#9af3ff"/><stop offset="1" stop-color="#4fd2ff"/>
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c0d0ee"/>
     </linearGradient>
   </defs>
   <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>

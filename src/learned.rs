@@ -850,12 +850,11 @@ impl Learned {
         })
     }
 
-    pub fn forget_alone(&self, heard: Option<&str>) -> Result<()> {
+    pub fn forget_alone(&self, heard: &str) -> Result<()> {
         let _session = lock(&self.session);
         self.change(|terms| {
             for term in terms.iter_mut() {
-                term.alone
-                    .retain(|known, _| heard.is_some_and(|heard| heard != known));
+                term.alone.remove(heard);
             }
             tidy(terms);
         })
@@ -1626,7 +1625,7 @@ mod tests {
             learned.teach_alone("WhatsApp", heard, &values).unwrap();
         }
         assert_eq!(learned.alone().len(), ALONE_FORMS);
-        learned.forget_alone(Some("lots up")).unwrap();
+        learned.forget_alone("lots up").unwrap();
         assert_eq!(learned.alone().len(), ALONE_FORMS - 1);
         let fewer = Config {
             prompt: "Learn".into(),
@@ -1634,7 +1633,7 @@ mod tests {
         };
         learned.teach_alone("Learn", "lan", &fewer).unwrap();
         assert_eq!(learned.alone(), [("lan".into(), "Learn".into())]);
-        learned.forget_alone(None).unwrap();
+        learned.forget_alone("lan").unwrap();
         assert!(learned.is_empty());
     }
 

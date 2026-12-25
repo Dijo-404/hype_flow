@@ -8,7 +8,7 @@ use crate::{
     hook,
     learned::Learned,
     output, recovery, setup, shortcuts,
-    ui::{Home, Overlay, PAGES, SETUP_MESSAGE, quick_done},
+    ui::{self, Home, Overlay, SETUP_MESSAGE, quick_done},
 };
 use anyhow::{Context, Result};
 use gtk::{gio, glib, prelude::*};
@@ -28,8 +28,10 @@ use std::{
 };
 
 const SHORT_RECORDING: &str = "Recording too short · speak a little longer";
-const MICROPHONE_FAILED: &str = "Could not use the microphone · check that it is connected";
-const CUT_SHORT: &str = "Recording ended before you stopped it";
+const MICROPHONE_FAILED: &str = "Could not use the microphone · choose another one under General";
+const CUT_SHORT: &str = "Recording stopped early";
+const CUT_SHORT_EMPTY: &str = "Recording stopped early · check your microphone";
+const SILENT: &str = "Microphone is silent · unmute it or change it under General";
 const EARLIER_UNPASTED: &str = "Earlier text not pasted · copy it in Hype Flow under General";
 
 fn validate_recording_length(bytes: usize) -> Result<()> {
@@ -203,14 +205,17 @@ impl AppState {
         self.refresh_recent();
         if let Some(home) = &self.home {
             if !setup::assets_ready(&self.values) {
-                let model = PAGES.iter().position(|(name, _, _)| *name == "model");
-                home.navigation.select_row(
-                    model
-                        .and_then(|index| home.navigation.row_at_index(index as i32))
-                        .as_ref(),
-                );
+                home.open("model");
+            } else if self.last.0 == "error"
+                && let Some(page) = ui::page_named_in(&self.last.1)
+            {
+                home.open(page);
             }
             home.window.present();
+        }
+        if self.last.0 == "error" {
+            let last = self.last.clone();
+            self.publish(last.0, &last.1, false, last.3, last.4);
         }
     }
 
@@ -334,6 +339,8 @@ impl AppState {
             self.settling = Some(glib::timeout_add_local_once(
                 Duration::from_millis(if quick_done(message) && !notch {
                     800
+                } else if message.contains(" · ") {
+                    6000
                 } else {
                     1800
                 }),
@@ -850,6 +857,7 @@ impl AppState {
 
     fn delivered(&mut self, result: Result<String>) {
         match result {
+            Ok(message) if message.starts_with("Not pasted") => self.report("error", &message),
             Ok(message) => self.report("done", &message),
             Err(error) => {
                 self.fail(
@@ -887,7 +895,12 @@ impl AppState {
                         self.session.unloaded = true;
                         self.workers.push(self.engine.stop_in_background());
                     }
-                    self.fail("Could not turn speech into text · try again", &error);
+                    let next = if self.values.recover_recordings {
+                        "Could not turn speech into text · try it again under Advanced"
+                    } else {
+                        "Could not turn speech into text · please say it again"
+                    };
+                    self.fail(next, &error);
                     continue;
                 }
             };
@@ -900,12 +913,13 @@ impl AppState {
                 continue;
             }
             if raw.is_empty() {
-                let nothing = if silent {
-                    "Microphone is silent · check it is not muted"
+                if note.as_deref() == Some(CUT_SHORT) {
+                    self.report("done", CUT_SHORT_EMPTY);
+                } else if silent {
+                    self.report("error", SILENT);
                 } else {
-                    "No speech heard"
-                };
-                self.report("done", note.as_deref().unwrap_or(nothing));
+                    self.report("done", note.as_deref().unwrap_or("No speech heard"));
+                }
                 continue;
             }
             if let Err(error) = self.save_last(&raw, &text) {
@@ -937,7 +951,9 @@ impl AppState {
                     || job.cancelled.load(Ordering::Acquire),
                 )
                 .map(|message| {
-                    if let Some(note) = note {
+                    if note.as_deref() == Some(CUT_SHORT) {
+                        format!("{message} · {CUT_SHORT}, check the end")
+                    } else if let Some(note) = note {
                         format!("{message} · {note}")
                     } else {
                         message
@@ -967,7 +983,10 @@ impl AppState {
                     Ok(()) => self.publish("idle", "Ready", false, 0.0, 0.0),
                     Err(error) => {
                         self.workers.push(self.engine.stop_in_background());
-                        self.fail("Speech model did not start · try again", &error);
+                        self.fail(
+                            "Speech model did not start · repair it under Speech model",
+                            &error,
+                        );
                     }
                 }
             }
@@ -1090,14 +1109,27 @@ impl AppState {
                         if self.values.model == model {
                             self.workers.push(self.engine.stop_in_background());
                             self.warm();
+                            if shortcuts::missing()
+                                && let Some(home) = &self.home
+                            {
+                                home.open("shortcuts");
+                            }
                         }
                     }
                     Err(error) => {
                         eprintln!("Setup did not finish: {error:#}");
+                        let cause = format!("{}.", error.root_cause());
+                        if let Some(home) = &self.home {
+                            home.download_failed(if cause.contains("free disk space") {
+                                &cause
+                            } else {
+                                "Check your internet connection and try again."
+                            });
+                        }
                         self.publish(
                             "error",
-                            "Setup did not finish. Check your internet connection and free disk space, then try again.",
-                            false,
+                            "Setup did not finish · try again under Speech model",
+                            true,
                             0.0,
                             0.0,
                         );
@@ -1109,7 +1141,7 @@ impl AppState {
                 self.refresh_recent();
                 self.handle(Event::Notice(match result {
                     Ok(0) => return,
-                    Ok(_) => Ok("A recording was cut off. You can try it again.".into()),
+                    Ok(_) => Ok("A recording was cut off · try it again under Advanced".into()),
                     Err(error) => Err(error.context("Could not recover a recording. It was kept.")),
                 }));
             }
@@ -1184,6 +1216,7 @@ impl AppState {
 }
 
 pub fn run(values: Config) -> Result<glib::ExitCode> {
+    ui::load_fonts();
     let runtime = config::runtime_dir()?;
     let application = gtk::Application::builder()
         .application_id("dev.hype.Flow")

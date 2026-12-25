@@ -5,7 +5,7 @@ use gtk4_layer_shell::LayerShell;
 use hype_flow::{
     config::Config,
     learned::Learned,
-    ui::{Control, Home, Overlay, PAGES},
+    ui::{Control, Home, Overlay, PAGES, load_fonts},
 };
 use std::{
     cell::RefCell,
@@ -15,25 +15,132 @@ use std::{
 };
 
 fn settle() {
-    let deadline = Instant::now() + Duration::from_millis(250);
+    wait(250);
+}
+
+fn wait(milliseconds: u64) {
+    let deadline = Instant::now() + Duration::from_millis(milliseconds);
     while Instant::now() < deadline {
         while glib::MainContext::default().iteration(false) {}
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn button(widget: &gtk::Widget, text: &str) -> Option<gtk::Button> {
-    let found = widget.downcast_ref::<gtk::Button>();
-    if let Some(button) = found.filter(|button| button.label().as_deref() == Some(text)) {
-        return Some(button.clone());
+fn draw(window: &gtk::ApplicationWindow) {
+    let clock = window.frame_clock().unwrap();
+    let drawn = clock.frame_counter() + 3;
+    while clock.frame_counter() < drawn {
+        window.queue_draw();
+        wait(20);
     }
-    std::iter::successors(widget.first_child(), |child| child.next_sibling())
-        .find_map(|child| button(&child, text))
+}
+
+fn button(widget: &gtk::Widget, text: &str) -> Option<gtk::Button> {
+    descendants(widget)
+        .into_iter()
+        .rev()
+        .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+        .find(|button| button.label().as_deref() == Some(text))
+}
+
+fn descendants(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
+    let mut found = Vec::new();
+    let mut pending = vec![widget.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = pending.pop() {
+        if widget.is_mapped() {
+            pending.extend(std::iter::successors(widget.first_child(), |child| {
+                child.next_sibling()
+            }));
+            found.push(widget);
+        }
+    }
+    found
+}
+
+fn check_alignment(home: &Home, place: &str) {
+    draw(&home.window);
+    let edges = |widget: &gtk::Widget| {
+        let bounds = widget.compute_bounds(&home.window).unwrap();
+        let (left, top) = (bounds.x(), bounds.y());
+        (
+            left,
+            left + bounds.width(),
+            top + bounds.height() / 2.0,
+            top + bounds.height(),
+        )
+    };
+    let same = |name: &str, found: f32, expected: f32| {
+        assert!(
+            (found - expected).abs() < 0.75,
+            "{place}: {name} is at {found}, expected {expected}"
+        );
+    };
+    let page = descendants(&home.stack.visible_child().unwrap());
+    let panels: Vec<_> = page
+        .iter()
+        .filter(|widget| widget.has_css_class("settings-panel"))
+        .collect();
+    let (left, right, _, _) = edges(panels[0]);
+    same("page title", edges(home.title.upcast_ref()).0, left);
+    same("status text", edges(home.status.upcast_ref()).0, left);
+    same("status word", edges(home.badge.upcast_ref()).1, right);
+    if home.save_button.is_mapped() {
+        same("Save button", edges(home.save_button.upcast_ref()).1, right);
+    }
+    for panel in &panels {
+        same("panel", edges(panel).0, left);
+        same("panel end", edges(panel).1, right);
+        for text in descendants(&panel.parent().unwrap()) {
+            if text.parent() == panel.parent() {
+                same("text beside a panel", edges(&text).0, left);
+            }
+        }
+    }
+    let rows = page
+        .iter()
+        .filter(|widget| widget.has_css_class("setting-row"));
+    for row in rows {
+        let labels: Vec<_> = descendants(row)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+            .filter(|label| label.ancestor(gtk::Button::static_type()).is_none())
+            .collect();
+        let name = labels.last().unwrap().text();
+        let text = row.first_child().unwrap();
+        let block = row.downcast_ref::<gtk::Box>().unwrap();
+        let stacked = block.orientation() == gtk::Orientation::Vertical;
+        for label in labels.iter().filter(|label| label.is_ancestor(&text)) {
+            let ink = label.layout_offsets().0 as f32;
+            let lines = label.layout().line_count();
+            assert!(lines <= 2, "{place}: {lines} lines in {}", label.text());
+            same(&name, edges(label.upcast_ref()).0 + ink, left + 16.0);
+        }
+        if stacked {
+            for field in std::iter::successors(text.next_sibling(), |field| field.next_sibling()) {
+                if field.is_mapped() && !field.is::<gtk::Label>() {
+                    same(&format!("{name} field"), edges(&field).0, left + 16.0);
+                    same(&format!("{name} field end"), edges(&field).1, right - 16.0);
+                }
+            }
+            continue;
+        }
+        let control = row.last_child().unwrap();
+        let (start, end, middle, _) = edges(&control);
+        same(&format!("{name} control"), end, right - 16.0);
+        assert!(
+            start > left + 16.0,
+            "{place}: {name} control covers its text"
+        );
+        if labels.len() == 1 {
+            same(&format!("{name} centre"), edges(&text).2, middle);
+        }
+    }
 }
 
 #[test]
 #[ignore = "run under an isolated D-Bus/Wayland session with tools/check-desktop.sh"]
 fn settings_pages_save_validation_compact_layout_and_layer_surface() {
+    load_fonts();
     gtk::init().unwrap();
     let app = gtk::Application::builder()
         .application_id("dev.hype.Flow.UiTest")
@@ -89,12 +196,7 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     });
     let shot = |name: &str| {
         if let Some((directory, paintable)) = &captures {
-            let clock = home.window.frame_clock().unwrap();
-            let drawn = clock.frame_counter() + 3;
-            while clock.frame_counter() < drawn {
-                home.window.queue_draw();
-                settle();
-            }
+            draw(&home.window);
             let snapshot = gtk::Snapshot::new();
             paintable.snapshot(
                 &snapshot,
@@ -134,33 +236,22 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     };
     home.window.present();
     settle();
-    let recent = home.stack.child_by_name("general").unwrap();
-    let texts = |widget: &gtk::Widget| {
-        let mut found = Vec::new();
-        let mut pending = vec![widget.clone()];
-        while let Some(widget) = pending.pop() {
-            if let Some(label) = widget.downcast_ref::<gtk::Label>()
-                && label.is_mapped()
-            {
-                found.push(label.text().to_string());
-            }
-            let mut child = widget.first_child();
-            while let Some(widget) = child {
-                child = widget.next_sibling();
-                pending.push(widget);
-            }
-        }
-        found
+    let recent = home.stack.clone().upcast::<gtk::Widget>();
+    let texts = |widget: &gtk::Widget| -> Vec<String> {
+        descendants(widget)
+            .iter()
+            .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
+            .map(|label| label.text().into())
+            .collect()
     };
-    assert!(!texts(&recent).contains(&"Recent dictations".into()));
+    assert!(!texts(&recent).contains(&"Last dictation".into()));
     home.set_recent(&["copy-last", "clear-recordings"]);
     settle();
     let shown = texts(&recent);
     for (text, expected) in [
-        ("Recent dictations", true),
         ("Last dictation", true),
-        ("Delete…", true),
-        ("Last failed recording", false),
+        ("Finished text", true),
+        ("As first heard", false),
     ] {
         assert_eq!(shown.contains(&text.into()), expected, "{text}");
     }
@@ -170,7 +261,11 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     home.copied("copy-last");
     (0..3).for_each(|_| settle());
     assert!(texts(&recent).contains(&"Copied".into()));
-    assert!(!switch("confidence_filtering").is_sensitive());
+    let row_shown = |name: &str| switch(name).parent().unwrap().get_visible();
+    assert!(!row_shown("confidence_filtering"));
+    switch("fuzzy_vocabulary").set_active(true);
+    assert!(row_shown("confidence_filtering"));
+    switch("fuzzy_vocabulary").set_active(false);
     assert!(switch("press_enter").is_sensitive());
     switch("paste").set_active(false);
     assert!(home.save_button.is_sensitive());
@@ -189,6 +284,7 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
             .select_row(home.navigation.row_at_index(index as i32).as_ref());
         settle();
         assert_eq!(home.stack.visible_child_name().as_deref(), Some(*name));
+        check_alignment(&home, name);
         shot_page(name);
     }
     home.navigation
@@ -198,7 +294,7 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert!(
         texts(&home.stack.visible_child().unwrap())
             .iter()
-            .any(|text| text.contains("in Advanced to add words here"))
+            .any(|text| text.contains("above to use this"))
     );
     shot("vocabulary-off");
     switch("auto_correct").set_active(true);
@@ -210,9 +306,10 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
         true,
     );
     assert_eq!(
-        home.status.text(),
+        home.notice.text(),
         "Could not paste. Copy it in Hype Flow under General."
     );
+    assert!(home.notice.is_mapped());
     shot("error");
     home.navigation
         .select_row(home.navigation.row_at_index(4).as_ref());
@@ -221,10 +318,16 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     shot("setup-needed");
     home.update("idle", "Ready", true);
     assert_eq!(learned.active()[0].word, "niri");
-    let remove = button(home.stack.upcast_ref(), "Remove for good").unwrap();
+    home.open("vocabulary");
+    settle();
+    let remove = button(home.stack.upcast_ref(), "Remove").unwrap();
+    remove.grab_focus();
     remove.emit_clicked();
     assert!(learned.active().is_empty());
-    assert!(button(home.stack.upcast_ref(), "Remove for good").is_none());
+    assert!(button(home.stack.upcast_ref(), "Remove").is_none());
+    settle();
+    check_alignment(&home, "vocabulary with a removed word");
+    shot_page("vocabulary-removed");
     let controllers = home.window.observe_controllers();
     let keys = (0..controllers.n_items())
         .find_map(|index| {
@@ -262,6 +365,11 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     home.navigation.grab_focus();
     assert_ne!(capture.button.label().as_deref(), Some("Press keys…"));
     capture.button.emit_clicked();
+    press(gdk::Key::d, gdk::ModifierType::SHIFT_MASK);
+    assert_eq!(
+        capture.button.label().as_deref(),
+        Some("Add Ctrl, Alt or Super")
+    );
     press(gdk::Key::q, gdk::ModifierType::CONTROL_MASK);
     assert!(!actions.borrow().iter().any(|action| action == "quit"));
     assert_eq!(home.changes().unwrap().dictation_shortcut, "Ctrl+q");
@@ -304,17 +412,30 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
         let shown = texts(&home.stack.visible_child().unwrap());
         assert!(shown.iter().any(|label| label.contains(text)), "{shown:?}");
     };
-    click("Start");
     shows("Add a name under Your words");
-    home.saved(Config {
-        prompt: "++, WhatsApp, Niri".into(),
-        ..values.clone()
-    });
+    assert!(
+        !button(home.stack.upcast_ref(), "Start")
+            .unwrap()
+            .is_sensitive()
+    );
+    let Control::Text(names) = control("prompt") else {
+        unreachable!()
+    };
+    let save_names = |text: &str| {
+        names.set_text(text);
+        assert_eq!(home.status.text(), "Changes not saved yet.");
+        press(gdk::Key::s, gdk::ModifierType::CONTROL_MASK);
+        assert_eq!(
+            home.changes().unwrap(),
+            saved.borrow().last().unwrap().clone()
+        );
+    };
+    save_names("++, WhatsApp, Niri");
     click("Start");
     shows("Word 1 of 2");
     for reading in ["What's up?", "", "WhatsApp.", "what's up"] {
-        shows("Say only “WhatsApp”");
-        click("Say it");
+        shows("say only “WhatsApp”");
+        click("Record");
         assert_eq!(actions.borrow().last().unwrap(), "voice");
         home.update("recording", "Listening", true);
         shot("voice-setup");
@@ -340,12 +461,12 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
         learned.alone(),
         [("what's up".to_owned(), "WhatsApp".to_owned())]
     );
-    shows("Word 2 of 2. Reading 1 of 3.");
-    click("Say it");
+    shows("Word 2 of 2, recording 1 of 3");
+    click("Record");
     home.update("recording", "Listening", true);
     home.update("done", "Recording too short · speak a little longer", true);
     shows("Speak a little longer. Say it again.");
-    click("Say it");
+    click("Record");
     home.window.set_visible(false);
     settle();
     assert_eq!(actions.borrow().last().unwrap(), "voice-cancel");
@@ -355,23 +476,24 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     click("Start");
     shows("Word 2 of 2");
     let main = |text: &str| button(home.stack.upcast_ref(), text).unwrap();
-    assert!(!main("Say it").is_sensitive());
+    assert!(!main("Record").is_sensitive());
     home.update("idle", "Ready", true);
-    click("Say it");
+    click("Record");
     home.voice.ended("Hype Flow is busy · Wait a moment");
     shows("Wait a moment. Say it again.");
-    click("Say it");
+    click("Record");
     for state in ["recording", "transcribing", "starting", "recording"] {
         home.update(state, state, true);
     }
-    assert!(!main("Wait…").is_sensitive());
+    main("Wait…").emit_clicked();
+    assert_eq!(actions.borrow().last().unwrap(), "voice");
+    let asked = actions.borrow().len();
+    main("Wait…").emit_clicked();
+    assert_eq!(actions.borrow().len(), asked);
     home.voice.heard("Niri.");
-    shows("Reading 2 of 3");
+    shows("recording 2 of 3");
     home.update("idle", "Ready", true);
-    home.saved(Config {
-        prompt: "Grafana, WhatsApp, Niri".into(),
-        ..values.clone()
-    });
+    save_names("Grafana, WhatsApp, Niri");
     click("Start");
     shows("Word 1 of 3");
     click("Skip");
@@ -381,7 +503,95 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     shot("voice-setup-done");
     click("Remove");
     assert!(learned.alone().is_empty());
-    home.saved(values.clone());
+    let entries: Vec<_> = descendants(&home.stack)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Entry>().ok())
+        .collect();
+    let [wanted, heard] = entries.as_slice() else {
+        panic!("two boxes for a correction")
+    };
+    click("Add");
+    shows("Fill in both boxes.");
+    for (from, to) in [("open ai", "OpenAI"), ("محمد", "محمود")] {
+        heard.set_text(from);
+        wanted.set_text(to);
+        click("Add");
+        shows("Added below.");
+        shows(&format!("Instead of “{from}”"));
+    }
+    assert_eq!(
+        saved.borrow().last().unwrap().corrections,
+        "open ai => OpenAI\nمحمد => محمود"
+    );
+    check_alignment(&home, "vocabulary with corrections");
+    shot_page("vocabulary-corrections");
+    click("Remove");
+    click("Remove");
+    assert_eq!(saved.borrow().last().unwrap().corrections, "");
+    home.open("advanced");
+    settle();
+    click("Delete…");
+    let focus = || gtk::prelude::GtkWindowExt::focus(&home.window).unwrap();
+    let keep = button(home.stack.upcast_ref(), "Keep").unwrap();
+    assert_eq!(focus(), keep);
+    click("Keep");
+    assert!(!keep.is_visible());
+    click("Delete…");
+    assert_ne!(actions.borrow().last().unwrap(), "clear-recordings");
+    click("Delete all");
+    assert_eq!(actions.borrow().last().unwrap(), "clear-recordings");
+    home.navigation.selected_row().unwrap().grab_focus();
+    press(gdk::Key::Tab, gdk::ModifierType::empty());
+    assert!(focus().is_ancestor(&home.stack));
+    assert_eq!(home.stack.visible_child_name().as_deref(), Some("advanced"));
+    let toggled = switch("trailing_space")
+        .parent()
+        .unwrap()
+        .first_child()
+        .unwrap();
+    let controllers = toggled.observe_controllers();
+    let click = (0..controllers.n_items())
+        .find_map(|index| {
+            controllers
+                .item(index)?
+                .downcast::<gtk::GestureClick>()
+                .ok()
+        })
+        .unwrap();
+    for active in [true, false] {
+        click.emit_by_name::<()>("released", &[&1, &0.0, &0.0]);
+        assert_eq!(switch("trailing_space").is_active(), active);
+    }
+    let hidden = || !home.window.is_visible();
+    let close = || press(gdk::Key::w, gdk::ModifierType::CONTROL_MASK);
+    switch("trailing_space").set_active(true);
+    close();
+    assert!(saved.borrow().last().unwrap().trailing_space);
+    assert!(hidden());
+    home.window.present();
+    settle();
+    names.set_text(&"x".repeat(81));
+    close();
+    settle();
+    assert!(home.window.is_visible());
+    shows("is too long");
+    assert!(home.notice.text().contains("Close again to leave"));
+    close();
+    assert!(hidden());
+    home.window.present();
+    settle();
+    names.set_text("");
+    home.show_save("saving");
+    close();
+    assert!(!hidden());
+    home.saved(home.changes().unwrap());
+    settle();
+    assert!(hidden());
+    home.window.present();
+    settle();
+    switch("trailing_space").set_active(false);
+    save_names("");
+    saved.borrow_mut().clear();
     let Control::Choice(models, _) = control("model_variant") else {
         unreachable!()
     };
@@ -392,15 +602,15 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     shot("model-selected");
     assert!(home.download_button.get_visible() && !home.save_button.is_sensitive());
     models.set_selected(0);
-    assert!(!home.download_button.get_visible() && !home.save_button.is_sensitive());
+    assert!(!home.download_button.is_visible() && !home.save_button.is_sensitive());
     for (key, control) in &home.controls {
         match (key.as_str(), control) {
-            ("prompt", Control::Entry(entry)) => entry.set_text("नमस्ते, niri"),
+            ("prompt", Control::Text(buffer)) => buffer.set_text("नमस्ते, niri"),
             ("paste", Control::Switch(switch)) => switch.set_active(false),
             ("vocabulary_boosting", Control::Switch(switch)) => assert!(switch.is_sensitive()),
-            ("boost_score", Control::Number(spin)) => {
-                assert!(!spin.is_sensitive());
-                spin.set_value(2.0);
+            ("boost_score", Control::Choice(dropdown, _)) => {
+                assert!(!dropdown.is_mapped());
+                dropdown.set_selected(2);
             }
             ("model_variant", Control::Choice(dropdown, _)) => dropdown.set_selected(1),
             ("corrections", Control::Text(buffer)) => buffer.set_text("open ai => OpenAI"),
@@ -417,7 +627,7 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert_eq!(config.dictation_shortcut, "Alt+Space");
     assert_eq!(config.cancel_shortcut, "Mod+Ctrl+Escape");
     assert!(!config.paste);
-    assert_eq!(config.boost_score, 2.0);
+    assert_eq!(config.boost_score, 2.5);
     assert_eq!(config.corrections, "open ai => OpenAI");
     assert_eq!(config.model, values.model);
     assert_eq!(config.model_variant, values.model_variant);
@@ -446,28 +656,31 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     );
     assert!(home.save_button.is_sensitive());
     home.set_downloading(true);
-    assert!(!home.download_button.is_sensitive());
+    assert!(!home.download_button.is_visible());
     home.progress("Downloading… 25%");
     home.navigation
         .select_row(home.navigation.row_at_index(4).as_ref());
     shot("model-downloading");
     home.set_downloading(false);
     assert!(home.download_button.is_sensitive());
-    for (key, control) in &home.controls {
-        if key == "corrections"
-            && let Control::Text(buffer) = control
-        {
-            buffer.set_text("invalid rule");
-        }
-    }
+    let many: Vec<_> = (0..101).map(|index| format!("name{index}")).collect();
+    names.set_text(&many.join(", "));
     assert!(!home.save_button.has_css_class("saved"));
+    home.open("general");
     home.save_button.emit_clicked();
+    settle();
     assert_eq!(saved.borrow().len(), 2);
-    assert!(home.status.has_css_class("error"));
-    if let Control::Text(buffer) = control("corrections") {
-        buffer.set_text("open ai => OpenAI");
-    }
-    assert!(!home.status.has_css_class("error"));
+    shows("Use at most 100 words. You have 101.");
+    draw(&home.window);
+    let page = descendants(&home.stack.visible_child().unwrap());
+    let editor = page.iter().find(|field| field.has_css_class("text-editor"));
+    assert!(editor.unwrap().height() > 160);
+    shot("names-too-many");
+    home.update("recording", "Listening", true);
+    home.update("idle", "Ready", true);
+    shows("You have 101.");
+    names.set_text("नमस्ते, niri");
+    assert!(!texts(&recent).iter().any(|text| text.contains("You have")));
     home.saved(Config {
         model: "/test/parakeet-110m-en-int8".into(),
         feature_dim: 80,
@@ -477,23 +690,27 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert!(!switch("vocabulary_boosting").is_active());
     assert!(!switch("vocabulary_boosting").is_sensitive());
     home.update("error", "Test error details", true);
-    assert_eq!(home.status.text(), "Test error details");
+    assert_eq!(home.notice.text(), "Test error details");
     assert_eq!(home.badge.text(), "Needs attention");
-    assert!(home.status.has_css_class("error"));
     home.resize_layout(660);
     let first_page = home.navigation.row_at_index(0).unwrap();
     assert!(first_page.has_tooltip());
-    if captures.is_some() {
-        home.update("idle", "Ready", true);
-        home.window.set_default_size(620, 680);
-        for (index, (name, _, _)) in PAGES.iter().enumerate() {
-            home.navigation
-                .select_row(home.navigation.row_at_index(index as i32).as_ref());
-            shot_page(&format!("{name}-narrow"));
+    home.update("idle", "Ready", true);
+    home.window.set_default_size(620, 680);
+    for _ in 0..20 {
+        if home.window.width() != 620 {
+            draw(&home.window);
         }
-        home.window.set_default_size(960, 680);
-        settle();
     }
+    for (name, _, _) in PAGES {
+        home.open(name);
+        settle();
+        assert_eq!(home.window.width(), 620);
+        check_alignment(&home, &format!("narrow {name}"));
+        shot_page(&format!("{name}-narrow"));
+    }
+    home.window.set_default_size(960, 680);
+    settle();
     home.resize_layout(960);
     assert!(!first_page.has_tooltip());
     if !wayland {
