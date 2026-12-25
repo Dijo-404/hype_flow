@@ -87,8 +87,11 @@ pub(crate) fn corrections(value: &str) -> Result<Vec<(String, String)>> {
             continue;
         }
         let number = line_number + 1;
-        let message =
-            || format!("Correction line {number} needs this form: what it typed => what you said");
+        let message = || {
+            format!(
+                "Line {number} of your corrections is not complete. Write it like: open ai => OpenAI"
+            )
+        };
         let (source, target) = line.split_once("=>").with_context(message)?;
         let source = normalize_spaces(source);
         let target = normalize_spaces(target);

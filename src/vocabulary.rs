@@ -71,13 +71,15 @@ pub fn terms(value: &str) -> Result<Vec<String>> {
         }
         ensure!(
             item.chars().count() <= 80 && !item.bytes().any(|byte| byte < 32),
-            "Each word or phrase must be at most 80 characters without control characters",
+            "“{}…” is too long. Use at most 80 letters and no special characters.",
+            item.chars().take(20).collect::<String>()
         );
         result.push(item);
     }
     ensure!(
         result.len() <= 100,
-        "Use at most 100 words or phrases per list"
+        "Use at most 100 words. You have {}.",
+        result.len()
     );
     Ok(result)
 }
@@ -97,7 +99,7 @@ pub fn hotwords(value: &str) -> Result<String> {
     for term in terms(value)? {
         ensure!(
             !term.split(' ').any(|word| word.starts_with(':')),
-            "Vocabulary words cannot begin with a colon"
+            "A word cannot begin with a colon."
         );
         let lowercase = term.to_lowercase();
         let uppercase = uppercase_first(&term);

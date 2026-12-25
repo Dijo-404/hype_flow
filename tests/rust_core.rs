@@ -330,7 +330,10 @@ fn check_config_paths(root: &std::path::Path) {
         ("fuzzy_tolerance = nan", "Near-miss tolerance"),
         ("unload_minutes = 7", "Unload"),
         ("unload_minutes = false", "unload_minutes"),
-        ("corrections = \"bad\"", "Correction line 1 needs this form"),
+        (
+            "corrections = \"bad\"",
+            "Line 1 of your corrections is not complete",
+        ),
         ("model_variant = \"remote\"", "model_variant"),
         ("dictation_mode = \"always\"", "dictation_mode"),
         ("confidence_threshold = nan", "confidence_threshold"),

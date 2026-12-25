@@ -2,7 +2,7 @@ use crate::{
     config::{Config, config_dir},
     process::run_command,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use regex::Regex;
 use std::{
     collections::HashSet,
@@ -114,7 +114,7 @@ fn check_conflicts(
                 .any(|candidate| candidate.eq_ignore_ascii_case(&key))
         }) {
             bail!(
-                "{} is already bound in {}. Existing shortcuts were kept.",
+                "{} is already used in {}. Choose another shortcut and save again. Nothing was changed.",
                 &found[1],
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
@@ -178,6 +178,19 @@ pub fn save(values: &Config) -> Result<String> {
     install_with(Some(values))
 }
 
+fn niri_config() -> PathBuf {
+    env::var_os("NIRI_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config_dir().with_file_name("niri").join("config.kdl"))
+}
+
+pub fn missing() -> bool {
+    fs::read_to_string(niri_config()).is_ok_and(|config| {
+        let config = config.to_lowercase();
+        !config.contains("hype-flow") && !config.contains("dev.hype.flow")
+    })
+}
+
 fn install_with(changes: Option<&Config>) -> Result<String> {
     let launcher = env::home_dir()
         .context("Could not find your home directory")?
@@ -186,9 +199,7 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         launcher.is_file(),
         "Install Hype Flow before enabling desktop shortcuts"
     );
-    let config = env::var_os("NIRI_CONFIG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config_dir().with_file_name("niri").join("config.kdl"));
+    let config = niri_config();
     let config = if config.is_absolute() {
         config
     } else {
@@ -280,10 +291,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
             .nth(699)
             .map_or(0, |(offset, _)| offset);
         if values.dictation_mode == "hold" {
-            bail!(
-                "Push-to-talk requires niri with native press/release bindings. Existing shortcuts were kept. niri rejected the shortcut configuration: {}",
-                &diagnostic[first..]
-            );
+            return Err(anyhow!("niri rejected it: {}", &diagnostic[first..]).context(
+                "Your niri cannot do “Hold while speaking”. Choose “Press to start and stop” and save again.",
+            ));
         }
         bail!(
             "niri rejected the shortcut configuration: {}",

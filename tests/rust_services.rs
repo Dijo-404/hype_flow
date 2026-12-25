@@ -762,7 +762,7 @@ fn exercise_services(root: &Path) {
         shortcuts::save(&values)
             .unwrap_err()
             .to_string()
-            .contains("Push-to-talk requires niri")
+            .contains("Your niri cannot do")
     );
     assert_eq!(fs::read_to_string(&bindings).unwrap(), installed);
     assert_eq!(fs::read(&preferences).unwrap(), saved_toggle_preferences);
