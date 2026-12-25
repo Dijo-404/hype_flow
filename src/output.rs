@@ -54,6 +54,7 @@ const SUBMIT_DELAY: Duration = Duration::from_millis(150);
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(3);
 const RELEASE_MINIMUM: Duration = Duration::from_millis(50);
 const RELEASE_FALLBACK: Duration = Duration::from_millis(180);
+const MOVE_NOTICE: Duration = Duration::from_millis(500);
 const COPIED_TEXT_LIMIT: usize = 20_000;
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 struct Selection {
@@ -81,6 +82,7 @@ static PRIMARY: Mutex<Selection> = Mutex::new(Selection {
     own: Vec::new(),
     pasted: None,
 });
+static MOVED: Mutex<Option<(Value, u64, Instant)>> = Mutex::new(None);
 static RESTORERS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn selection_state(primary: bool) -> &'static Mutex<Selection> {
@@ -112,6 +114,15 @@ pub fn focused_window() -> Option<Value> {
     })?;
     window_id(&window)?;
     Some(window)
+}
+
+pub fn window_at(pressed: Instant) -> Option<Value> {
+    let window = focused_window()?;
+    let moved = MOVED.lock().unwrap_or_else(|error| error.into_inner());
+    let before = moved.as_ref().filter(|(_, id, at)| {
+        window_id(&window) == Some(*id) && pressed.saturating_duration_since(*at) < MOVE_NOTICE
+    });
+    Some(before.map_or(window, |(before, ..)| before.clone()))
 }
 
 pub fn is_terminal(app_id: &str) -> bool {
@@ -154,6 +165,8 @@ fn same_focus(id: u64) -> bool {
 }
 
 fn refocus(id: u64) -> bool {
+    *MOVED.lock().unwrap_or_else(|error| error.into_inner()) =
+        focused_window().map(|before| (before, id, Instant::now()));
     let result = run_command(
         Command::new("niri").args(["msg", "action", "focus-window", "--id", &id.to_string()]),
         None,

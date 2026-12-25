@@ -512,6 +512,7 @@ impl AppState {
         }
         self.session.unloaded = false;
         let tx = self.tx.clone();
+        let pressed = self.pressed;
         let target = self.values.input_target.clone();
         let hold = self.values.keep_mic_ready;
         let engine = self.engine.clone();
@@ -548,7 +549,7 @@ impl AppState {
                     },
                 )
                 .map(|recorder| {
-                    let target = output::focused_window();
+                    let target = output::window_at(pressed);
                     (recorder, target, spool.clone())
                 });
                 if result.is_err() {

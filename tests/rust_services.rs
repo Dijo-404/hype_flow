@@ -265,10 +265,14 @@ fn exercise_services(root: &Path) {
     assert!(!root.join("spawned").exists());
     write_focus(2);
     fs::write(&clipboard, "previous").unwrap();
+    let pressed = Instant::now();
     assert_eq!(
         output::deliver("hello", Some(&firefox), true, true, true, || false).unwrap(),
         "Pasted and sent",
     );
+    assert_eq!(output::window_at(pressed).unwrap()["id"], 2);
+    let later = Instant::now() + Duration::from_secs(1);
+    assert_eq!(output::window_at(later).unwrap()["id"], 1);
     assert_eq!(fs::read_to_string(&clipboard).unwrap(), "hello ");
     assert_eq!(
         fs::read_to_string(&typing).unwrap(),
