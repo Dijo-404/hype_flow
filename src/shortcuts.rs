@@ -184,11 +184,32 @@ fn niri_config() -> PathBuf {
         .unwrap_or_else(|| config_dir().with_file_name("niri").join("config.kdl"))
 }
 
-pub fn missing() -> bool {
-    fs::read_to_string(niri_config()).is_ok_and(|config| {
-        let config = config.to_lowercase();
-        !config.contains("hype-flow") && !config.contains("dev.hype.flow")
-    })
+pub fn on() -> Option<bool> {
+    named_in(&niri_config(), &mut HashSet::new())
+}
+
+fn named_in(path: &Path, visited: &mut HashSet<PathBuf>) -> Option<bool> {
+    if !visited.insert(path.canonicalize().ok()?) {
+        return Some(false);
+    }
+    let content = fs::read_to_string(path).ok()?;
+    let lower = content.to_lowercase();
+    if lower.contains("hype-flow") || lower.contains("dev.hype.flow") {
+        return Some(true);
+    }
+    let includes = content
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("include "))
+        .filter_map(|line| line.split('"').nth(1));
+    let mut found = Some(false);
+    for included in includes {
+        match named_in(&path.with_file_name(included), visited) {
+            Some(true) => return Some(true),
+            None => found = None,
+            Some(false) => {}
+        }
+    }
+    found
 }
 
 fn install_with(changes: Option<&Config>) -> Result<String> {
@@ -412,6 +433,34 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bindings_in_included_files_count_as_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.kdl");
+        let on = |text: &str| {
+            fs::write(&config, text).unwrap();
+            named_in(&config, &mut HashSet::new())
+        };
+        let binds = "binds {\n Alt+Space { spawn \"hype-flow\" \"--toggle\"; }\n}\n";
+        fs::create_dir(folder.path().join("parts")).unwrap();
+        fs::write(
+            folder.path().join("parts/more.kdl"),
+            "include \"binds.kdl\"",
+        )
+        .unwrap();
+        fs::write(folder.path().join("parts/binds.kdl"), binds).unwrap();
+        assert_eq!(on(binds), Some(true));
+        assert_eq!(on("binds {}\ninclude \"config.kdl\""), Some(false));
+        assert_eq!(on("include \"parts/more.kdl\""), Some(true));
+        assert_eq!(
+            on("  include optional=true \"parts/binds.kdl\""),
+            Some(true)
+        );
+        assert_eq!(on("include \"gone.kdl\""), None);
+        fs::remove_file(&config).unwrap();
+        assert_eq!(named_in(&config, &mut HashSet::new()), None);
+    }
 
     #[test]
     fn native_hold_binds_have_distinct_press_and_release_actions() {

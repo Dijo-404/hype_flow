@@ -36,9 +36,9 @@
   --space-16: 16px;
   --space-24: 24px;
   --control-height: 32px;
-  --button-width: 104px;
-  --wide-control: 240px;
-  --compact-control: 204px;
+  --button-width: 78pt;
+  --wide-control: 180pt;
+  --compact-control: 153pt;
   --pill-radius: 999px;
   --card-radius: 16px;
   --field-radius: 10px;
@@ -75,8 +75,8 @@
   background: transparent;
   border-color: transparent;
   color: var(--muted);
-  min-width: 24px;
-  min-height: 24px;
+  min-width: 22px;
+  min-height: 22px;
   padding: 0;
 }
 #hype-settings button.window-button:hover {
@@ -148,6 +148,9 @@
   margin-top: 2px;
   border-radius: var(--pill-radius);
   transition: background-color 150ms ease-out;
+}
+#hype-settings .status-dot.wait {
+  background: var(--muted);
 }
 #hype-settings .status-dot.busy {
   background: var(--accent);
@@ -282,8 +285,8 @@
   transition: border-color 100ms ease-out;
 }
 #hype-settings entry {
-  padding: 0 var(--space-12);
-  min-height: calc(var(--control-height) - 2px);
+  padding: 3px var(--space-12) 0;
+  min-height: calc(var(--control-height) - 5px);
 }
 #hype-settings entry:focus-within,
 #hype-settings .text-editor:focus-within {
@@ -394,6 +397,7 @@ tooltip label {
 #hype-settings popover .view {
   background: transparent;
   color: var(--text);
+  margin: 0;
 }
 #hype-settings popover listview > row {
   border-radius: var(--space-12);

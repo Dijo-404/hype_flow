@@ -73,9 +73,6 @@ impl ShortcutCapture {
             surface: RefCell::new(None),
             changed: RefCell::new(None),
         });
-        capture
-            .button
-            .set_tooltip_text(Some("Click, then press your shortcut. Escape cancels."));
         let weak = Rc::downgrade(&capture);
         capture.button.connect_clicked(move |_| {
             if let Some(capture) = weak.upgrade() {
@@ -85,7 +82,8 @@ impl ShortcutCapture {
                 }
                 capture.button.grab_focus();
                 capture.recording.set(true);
-                capture.label("Press keys…");
+                capture.button.add_css_class("live");
+                capture.label("Press keys, or Escape");
                 if let Some(surface) = capture
                     .button
                     .native()
@@ -122,7 +120,11 @@ impl ShortcutCapture {
         if let Some(surface) = self.surface.borrow_mut().take() {
             surface.restore_system_shortcuts();
         }
-        self.label(&shortcut_label(&self.value.borrow()));
+        self.button.remove_css_class("live");
+        let keys = shortcut_label(&self.value.borrow());
+        self.label(&keys);
+        self.button
+            .set_tooltip_text(Some(&format!("{keys}. Click to change it.")));
     }
 
     fn key_pressed(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
@@ -349,8 +351,20 @@ impl WordRows {
 fn add_correction(rules: &str, heard: &str, wanted: &str) -> anyhow::Result<String> {
     let (heard, wanted) = (heard.trim(), wanted.trim());
     anyhow::ensure!(
-        !heard.is_empty() && !wanted.is_empty() && !heard.contains("=>"),
+        !heard.is_empty() && !wanted.is_empty(),
         "Fill in both boxes."
+    );
+    anyhow::ensure!(
+        heard.chars().any(char::is_alphanumeric) && !heard.contains("=>"),
+        "“It wrote” needs a letter or a number, and no “=>”."
+    );
+    anyhow::ensure!(
+        heard.chars().count().max(wanted.chars().count()) <= 160,
+        "That is too long. Use at most 160 letters in each box."
+    );
+    anyhow::ensure!(
+        listed(rules).count() < 100,
+        "You have 100 corrections, and that is the limit. Remove one first."
     );
     anyhow::ensure!(
         !rules
@@ -485,7 +499,7 @@ fn learned_words(
         let (title, detail) = if damaged {
             (
                 "Your learned words could not be read",
-                "Learning is paused. Choose Forget all to start again.",
+                "Learning is paused. Choose “Forget all…” to start again.",
             )
         } else if learned.is_empty() {
             (
@@ -495,7 +509,7 @@ fn learned_words(
         } else if words.is_empty() {
             (
                 "No learned words in use",
-                "Words you removed are not learned again until you choose Forget all.",
+                "Words you removed are not learned again until you choose “Forget all…”.",
             )
         } else {
             (
@@ -509,7 +523,7 @@ fn learned_words(
             panel_body(summary).append(&caption(&title, &detail));
         } else {
             let learned = learned.clone();
-            let forget = ask("Forget all", "Forget all", move || {
+            let forget = ask("Forget all…", "Forget all", move || {
                 again(learned.forget_all())
             });
             row(summary, &title, &detail, &forget);
@@ -524,7 +538,7 @@ fn learned_words(
     let lesson = setting(
         &group,
         "Learn from my corrections",
-        "Correct a name in the text you dictated and copy it. Your next dictation notices, some words need this twice.",
+        "Correct a name in your dictated text and copy it. The next dictation learns it. Some need this twice.",
         &switch,
     );
     let (summary, rows) = (part(&group), WordRows::new(&group));
@@ -593,6 +607,8 @@ pub struct Home {
     repair_title: gtk::Label,
     repair_detail: gtk::Label,
     repair_button: gtk::Button,
+    shortcuts_title: gtk::Label,
+    shortcuts_detail: gtk::Label,
     shortcuts_button: gtk::Button,
     boosting_detail: gtk::Label,
     recent: Vec<(&'static str, gtk::Box, gtk::Widget)>,
@@ -607,7 +623,7 @@ pub struct Home {
     model_ready: Cell<bool>,
     downloading: Cell<bool>,
     refreshing: Cell<bool>,
-    leaving: Cell<Option<&'static str>>,
+    leaving: Cell<Option<(&'static str, bool)>>,
     focused: glib::WeakRef<gtk::Widget>,
     action: Rc<dyn Fn(&str)>,
     save: Rc<dyn Fn(Config) -> bool>,
@@ -744,12 +760,14 @@ fn panel_body(group: &gtk::Box) -> gtk::Box {
 fn caption(title: &gtk::Label, detail: &gtk::Label) -> gtk::Box {
     let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
     text.append(title);
+    detail.set_halign(gtk::Align::Fill);
     detail
         .bind_property("label", detail, "visible")
         .transform_to(|_, text: String| Some(!text.is_empty()))
         .sync_create()
         .build();
     text.append(detail);
+    text.set_hexpand(true);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     line.append(&text);
     line
@@ -776,6 +794,7 @@ fn row(
     row.append(&text);
     control.set_valign(gtk::Align::Center);
     control.set_halign(gtk::Align::End);
+    control.set_hexpand(false);
     row.append(control);
     group.append(&row);
     let control = control.upcast_ref::<gtk::Widget>();
@@ -968,11 +987,11 @@ impl Home {
         header.append(&title);
         let status_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         status_dot.add_css_class("status-dot");
-        status_dot.add_css_class("busy");
         status_dot.set_valign(gtk::Align::Center);
-        let badge = label("Getting ready", "muted");
+        let badge = label("", "muted");
+        badge.set_valign(gtk::Align::BaselineFill);
         let state = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        state.set_valign(gtk::Align::BaselineFill);
+        state.set_valign(gtk::Align::BaselineCenter);
         state.append(&status_dot);
         state.append(&badge);
         header.append(&state);
@@ -1072,7 +1091,7 @@ impl Home {
             (
                 "paste",
                 "Paste the text for me",
-                "It goes where you started speaking. If it does not arrive, copy it here under Last dictation. When off, it is only copied.",
+                "It goes where you started speaking. If that fails, copy it on this page. When off, it is only copied.",
                 &dictation,
             ),
             (
@@ -1126,7 +1145,7 @@ impl Home {
             ),
             (
                 "capitalize_after_filler",
-                "Start with a capital after that",
+                "Start with a capital after a removed word",
                 "“Um, so it works” becomes “So it works”.",
                 &capitals,
             ),
@@ -1145,7 +1164,7 @@ impl Home {
             (
                 "fix_grammar",
                 "Fix small grammar mistakes",
-                "“He don’t” becomes “He doesn’t”. 440 MB download, 120 MB of memory. Grammar checking by Proofbird (proofbird.app).",
+                "“He don’t” becomes “He doesn’t”. 440\u{a0}MB download, 120\u{a0}MB of memory. Grammar checking by Proofbird (proofbird.app).",
                 &style,
             ),
             (
@@ -1175,7 +1194,7 @@ impl Home {
             (
                 "recover_recordings",
                 "Keep recordings that fail",
-                "Saves the sound of the last 20 on this computer, so that you can try again.",
+                "Saves the sound of the last 20 on this computer. Only the newest can be tried again here.",
                 &recordings,
             ),
             (
@@ -1262,7 +1281,7 @@ impl Home {
             (
                 "model_variant",
                 "Which model to use",
-                "English only. “Most accurate” uses about 1 GB of memory, the others half.",
+                "English only. “Most accurate” uses about 1\u{a0}GB of memory, others half.",
                 vec![
                     ("unified".into(), "Most accurate".into()),
                     ("low-memory".into(), "Lighter".into()),
@@ -1426,9 +1445,6 @@ impl Home {
             controls.push((key.to_string(), Control::Text(editor.buffer())));
             lists.push((key, editor, problem));
         }
-        let corrections = gtk::TextBuffer::new(None);
-        corrections.set_text(&values.corrections);
-        controls.push(("corrections".into(), Control::Text(corrections)));
         let enabled = controls.iter().find_map(|(key, control)| match control {
             Control::Switch(switch) if key == "auto_correct" => Some(switch),
             _ => None,
@@ -1499,11 +1515,12 @@ impl Home {
             recent.push(("clear-recordings", row, clear.upcast()));
         }
 
-        let shortcuts_button = action_button("Turn on");
-        setting(
+        let shortcuts_button = action_button("");
+        let (shortcuts_title, shortcuts_detail) = (label("", ""), label("", "muted"));
+        row(
             &niri,
-            "Turn on the shortcuts",
-            "Needed once. Adds them to niri and starts Hype Flow when you log in. Your niri settings are backed up first.",
+            &shortcuts_title,
+            &shortcuts_detail,
             &shortcuts_button,
         );
         {
@@ -1545,6 +1562,8 @@ impl Home {
             repair_title,
             repair_detail,
             repair_button,
+            shortcuts_title,
+            shortcuts_detail,
             shortcuts_button,
             boosting_detail,
             recent,
@@ -1596,6 +1615,7 @@ impl Home {
                 let weak = Rc::downgrade(&home);
                 control.connect_changed(Rc::new(move || {
                     if let Some(home) = weak.upgrade() {
+                        home.failure.take();
                         home.update_model();
                     }
                     changed();
@@ -1619,7 +1639,7 @@ impl Home {
         });
         on_click(&home.fix_word.add, Self::add_correction);
         on_click(&home.remedy, |home| (home.action)("copy-last"));
-        on_click(&dismiss, |home| home.clear_notice());
+        on_click(&dismiss, |home| home.hide_notice());
         on_click(&close, |home| home.leave("close"));
         home.show_corrections();
         let keys = gtk::EventControllerKey::new();
@@ -1745,37 +1765,58 @@ impl Home {
     }
 
     fn leave(self: &Rc<Self>, how: &'static str) {
-        let insisted = self.leaving.replace(Some(how)) == Some(how);
+        let before = self.leaving.get().filter(|(known, _)| *known == how);
+        let warned = self.notice_shown() && before.is_some_and(|(_, warned)| warned);
+        self.leaving.set(Some((how, warned)));
         let button = &self.save_button;
         let label = || button.label().unwrap_or_default();
         let settled = !button.is_visible() || button.has_css_class("saved");
-        if !insisted && !settled && label() == "Saving…" {
-            return;
-        }
-        if insisted || settled || !self.downloading.get() && self.store() {
+        let saving = label() == "Saving…";
+        if settled
+            || saving && before.is_some()
+            || !saving && !self.downloading.get() && self.store()
+        {
             self.left();
         } else if label() == "Save changes" {
-            let reason = if self.notice_shown() {
-                self.notice.label()
-            } else if self.downloading.get() {
-                "Your changes cannot be saved until the download finishes.".into()
-            } else {
-                "Your changes are not saved.".into()
-            };
-            let again = if how == "quit" { "Quit" } else { "Close" };
-            self.fail(&format!("{reason} {again} again to leave without saving."));
+            self.stay();
         }
+    }
+
+    fn stay(&self) {
+        let Some((how, warned)) = self.leaving.get() else {
+            return;
+        };
+        if warned {
+            self.left();
+            return;
+        }
+        self.leaving.set(Some((how, true)));
+        let reason = if self.downloading.get() {
+            "Your changes cannot be saved until the download finishes.".into()
+        } else if self.notice_shown() {
+            self.notice.label()
+        } else {
+            "Your changes are not saved.".into()
+        };
+        let again = if how == "quit" { "Quit" } else { "Close" };
+        self.fail(&format!("{reason} {again} again to leave without saving."));
+    }
+
+    pub fn not_saved(self: &Rc<Self>) {
+        self.show_save("unsaved");
+        self.stay();
     }
 
     fn left(&self) {
         match self.leaving.take() {
-            Some("quit") => (self.action)("quit"),
+            Some(("quit", _)) => (self.action)("quit"),
             Some(_) => self.window.set_visible(false),
             None => {}
         }
     }
 
     fn store(self: &Rc<Self>) -> bool {
+        self.hide_notice();
         for (key, editor, _) in &self.lists {
             if list_problem(key, &text_of(&editor.buffer())).is_some() {
                 self.open(if *key == "prompt" {
@@ -1787,7 +1828,6 @@ impl Home {
                 return false;
             }
         }
-        self.clear_notice();
         match self.changes() {
             Ok(values) => {
                 let stored = (self.save)(values.clone());
@@ -1855,14 +1895,6 @@ impl Home {
 
     fn show_corrections(self: &Rc<Self>) {
         let rules = self.values.borrow().corrections.clone();
-        for (key, control) in &self.controls {
-            if let Control::Text(buffer) = control
-                && key == "corrections"
-                && text_of(buffer) != rules
-            {
-                buffer.set_text(&rules);
-            }
-        }
         let words = listed(&rules).map(|(heard, wanted)| {
             let (weak, heard) = (Rc::downgrade(self), heard.to_owned());
             Word {
@@ -1948,7 +1980,10 @@ impl Home {
         let mut values = serde_json::to_value(&*self.values.borrow())?;
         for (key, control) in &self.controls {
             let mut value = control.value();
-            if key == "model_variant" && self.model_status.is_visible() {
+            if key == "model_variant"
+                && let Some(row) = self.download_button.parent()
+                && row.get_visible()
+            {
                 continue;
             }
             match key.as_str() {
@@ -2075,6 +2110,14 @@ impl Home {
                 self.confirm(action, move |_| button.set_label("Copy"));
             }
         }
+        if name == "copy-last" && self.remedy.is_mapped() {
+            self.remedy.set_label("Copied");
+            self.confirm("remedy", |home| {
+                if home.remedy.label().as_deref() == Some("Copied") {
+                    home.hide_notice();
+                }
+            });
+        }
     }
 
     pub fn set_recent(&self, names: &[&str]) {
@@ -2088,16 +2131,18 @@ impl Home {
 
     pub fn feedback(&self, message: &str) {
         say(&self.status, &sentences(message));
+        self.show_state();
     }
 
     pub fn fail(&self, message: &str) {
         self.passing.set(false);
-        self.remedy
-            .set_visible(message.contains("copy it in Hype Flow"));
+        let copy = " · copy it in Hype Flow under General";
+        self.remedy.set_label("Copy text");
+        self.remedy.set_visible(message.contains(copy));
         if let Some(warning) = self.notice.parent() {
             warning.set_visible(true);
         }
-        say(&self.notice, &sentences(message));
+        say(&self.notice, &sentences(&message.replace(copy, "")));
     }
 
     fn notice_shown(&self) -> bool {
@@ -2112,7 +2157,61 @@ impl Home {
         }
     }
 
+    fn hide_notice(&self) {
+        self.clear_notice();
+        self.rest();
+    }
+
+    fn show_state(&self) -> bool {
+        let phase = self.phase.borrow();
+        let working = match phase.as_str() {
+            "" | "loading" | "starting" => "Getting ready",
+            "recording" => "Listening",
+            "transcribing" => "Writing",
+            "delivering" => "Pasting",
+            _ => "",
+        };
+        let resting = working.is_empty();
+        let on = resting.then(shortcuts::on).flatten();
+        if resting {
+            let (title, detail, action) = if on == Some(true) {
+                (
+                    "Shortcuts are on",
+                    "If they stop working, set them up again. Your niri settings are backed up first.",
+                    "Set up again",
+                )
+            } else {
+                (
+                    "Turn on the shortcuts",
+                    "Needed once. Adds them to niri and starts Hype Flow when you log in. Your niri settings are backed up first.",
+                    "Turn on",
+                )
+            };
+            self.shortcuts_title.set_label(title);
+            self.shortcuts_detail.set_label(detail);
+            self.shortcuts_button.set_label(action);
+            if on == Some(false) {
+                self.shortcuts_button.add_css_class("primary");
+            } else {
+                self.shortcuts_button.remove_css_class("primary");
+            }
+        }
+        let missing = on == Some(false);
+        if !self.downloading.get() {
+            let (word, tone) = match phase.as_str() {
+                _ if !resting => (working, "busy"),
+                "error" if self.notice_shown() => ("Needs attention", "error"),
+                _ if missing || !self.model_ready.get() => ("Setup needed", "wait"),
+                _ => ("Ready", "ok"),
+            };
+            self.badge.set_label(word);
+            self.set_tone(tone);
+        }
+        missing
+    }
+
     fn rest(&self) {
+        let missing = self.show_state();
         let values = self.values.borrow();
         let keys = shortcut_label(&values.dictation_shortcut);
         let hold = values.dictation_mode == "hold";
@@ -2125,9 +2224,7 @@ impl Home {
             "transcribing" | "delivering" => "Writing your text…".into(),
             _ if self.save_button.is_sensitive() => "Changes not saved yet.".into(),
             _ if !self.model_ready.get() => format!("{SETUP_MESSAGE}."),
-            _ if shortcuts::missing() => {
-                "Your shortcut is not on yet. Choose Turn on under Shortcuts.".into()
-            }
+            _ if missing => "Your shortcut is not on yet. Choose Turn on under Shortcuts.".into(),
             _ if hold => format!("Hold {keys} while you speak."),
             _ => format!("Press {keys}, speak, then press it again."),
         });
@@ -2270,14 +2367,14 @@ impl Home {
             (false, true, false) => (
                 "Not in use yet",
                 format!(
-                    "Needs a download and {size} MB of disk space. Dictation pauses until it is ready."
+                    "Needs a download and {size}\u{a0}MB of disk space. Dictation pauses until it is ready."
                 ),
                 "Download",
             ),
             (_, false, false) => (
                 "Not downloaded yet",
                 format!(
-                    "Needed once. Takes {size} MB on disk. Grammar fixes then load 440 MB more; you can turn them off in Text cleanup."
+                    "Needed once. Takes {size}\u{a0}MB on disk. Grammar fixes download 440\u{a0}MB more; turn them off in Text cleanup."
                 ),
                 "Download",
             ),
@@ -2307,6 +2404,7 @@ impl Home {
         if state == "error" {
             self.fail(message);
             self.passing.set(true);
+            self.leaving.set(None);
         } else if self.passing.take() {
             self.clear_notice();
         }
@@ -2315,25 +2413,6 @@ impl Home {
         } else {
             self.rest();
         }
-        if self.downloading.get() {
-            return;
-        }
-        self.badge.set_label(match state {
-            "loading" | "starting" => "Getting ready",
-            "recording" => "Listening",
-            "transcribing" => "Writing",
-            "delivering" => "Pasting",
-            "error" => "Needs attention",
-            _ if !ready => "Setup needed",
-            _ => "Ready",
-        });
-        self.set_tone(if state == "error" {
-            "error"
-        } else if ready && !busy {
-            "ok"
-        } else {
-            "busy"
-        });
     }
 
     fn set_tone(&self, tone: &str) {
@@ -2410,10 +2489,14 @@ fn show_line(cr: &gtk::cairo::Context, line: &gtk::pango::Layout, x: f64, baseli
 
 fn bar_text<'a>(phase: &str, message: &'a str) -> (&'a str, &'a str) {
     match phase {
-        "error" | "done" => message
-            .split_once(" · ")
-            .or_else(|| message.split_once(". "))
-            .unwrap_or((message, "")),
+        "error" | "done" => {
+            let (title, notes) = message
+                .split_once(" · ")
+                .or_else(|| message.split_once(". "))
+                .unwrap_or((message, ""));
+            let first = notes.split_once(" · ").map_or(notes, |(first, _)| first);
+            (title, first)
+        }
         "loading" => ("Getting ready", "This takes a few seconds"),
         _ => ("Hype Flow", "Press your shortcut to speak"),
     }
@@ -2885,8 +2968,18 @@ mod tests {
         assert_eq!(first, "kaikad => KiCad");
         let second = add_correction(&format!("{first}\n"), "emcp", "MCP").unwrap();
         assert_eq!(second, "kaikad => KiCad\nemcp => MCP");
-        for (heard, wanted) in [("", "x"), ("x", " "), ("a => b", "c"), ("Kaikad", "KiCad")] {
+        for (heard, wanted) in [("", "x"), ("x", " "), ("Kaikad", "KiCad")] {
             assert!(add_correction(&second, heard, wanted).is_err(), "{heard}");
+        }
+        let many: Vec<_> = (0..100).map(|index| format!("w{index} => W")).collect();
+        for (rules, heard, answer) in [
+            ("", "!!!".into(), "needs a letter"),
+            ("", "a => b".into(), "no “=>”"),
+            ("", "x".repeat(161), "at most 160 letters"),
+            (&many.join("\n"), "new".into(), "Remove one first"),
+        ] {
+            let error = add_correction(rules, &heard, "c").unwrap_err().to_string();
+            assert!(error.contains(answer), "{error}");
         }
         assert_eq!(
             add_correction(&second, "Kaikad", "KiCad")
@@ -2949,6 +3042,18 @@ mod tests {
         for message in messages {
             let width = text_width("error", message).unwrap();
             assert!(width + TEXT_ROOM <= WIDEST, "{message}: {width}");
+        }
+        for (message, note) in [
+            (
+                "Not pasted · copy it in Hype Flow under General · Recording stopped early, check the end",
+                "copy it in Hype Flow under General",
+            ),
+            (
+                "Pasted · replaced what you had copied · Learned Kubernetes",
+                "replaced what you had copied",
+            ),
+        ] {
+            assert_eq!(bar_text("done", message).1, note);
         }
         let cut_off = "A recording was cut off. You can try it again.";
         assert_eq!(

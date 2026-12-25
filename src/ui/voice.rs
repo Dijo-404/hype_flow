@@ -155,7 +155,7 @@ impl Voice {
 
     fn missing(&self) -> &'static str {
         if self.learned.damaged() {
-            "Your learned words could not be read. Choose Forget all above to start again."
+            "Your learned words could not be read. Choose “Forget all…” above to start again."
         } else if !self.values.borrow().auto_correct {
             "Turn on “Use my words and corrections” above first."
         } else if self.unsaved.get() {

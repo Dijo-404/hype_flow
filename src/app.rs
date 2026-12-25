@@ -15,7 +15,7 @@ use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -116,6 +116,23 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<()> {
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     file.write_all(text.as_bytes())?;
     Ok(())
+}
+
+fn setup_advice(error: &anyhow::Error) -> String {
+    let cause = format!("{}.", error.root_cause());
+    let offline = error.chain().any(|cause| {
+        let inner = cause
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref);
+        cause.is::<reqwest::Error>() || inner.is_some_and(|inner| inner.is::<reqwest::Error>())
+    });
+    if cause.contains("free disk space") {
+        cause
+    } else if offline {
+        "Check your internet connection and try again.".into()
+    } else {
+        "Close any other Hype Flow setup and try again. If that does not help, install Hype Flow again.".into()
+    }
 }
 
 fn worker_changed(old: &Config, new: &Config) -> bool {
@@ -1073,7 +1090,7 @@ impl AppState {
                     if applied {
                         home.saved(self.values.clone());
                     } else {
-                        home.show_save("unsaved");
+                        home.not_saved();
                     }
                 }
             }
@@ -1109,7 +1126,7 @@ impl AppState {
                         if self.values.model == model {
                             self.workers.push(self.engine.stop_in_background());
                             self.warm();
-                            if shortcuts::missing()
+                            if shortcuts::on() == Some(false)
                                 && let Some(home) = &self.home
                             {
                                 home.open("shortcuts");
@@ -1118,13 +1135,8 @@ impl AppState {
                     }
                     Err(error) => {
                         eprintln!("Setup did not finish: {error:#}");
-                        let cause = format!("{}.", error.root_cause());
                         if let Some(home) = &self.home {
-                            home.download_failed(if cause.contains("free disk space") {
-                                &cause
-                            } else {
-                                "Check your internet connection and try again."
-                            });
+                            home.download_failed(&setup_advice(&error));
                         }
                         self.publish(
                             "error",
@@ -1569,6 +1581,28 @@ mod finish_tests {
             },
         ] {
             assert!(worker_changed(&boosted, &changed));
+        }
+    }
+
+    #[test]
+    fn only_a_failed_download_blames_the_internet() {
+        let offline = || {
+            reqwest::blocking::Client::new()
+                .get("x")
+                .send()
+                .unwrap_err()
+        };
+        for (error, advice) in [
+            (anyhow::Error::new(offline()).context("Setup"), "internet"),
+            (io::Error::other(offline()).into(), "internet"),
+            (anyhow::anyhow!("Speech setup is already running"), "other"),
+            (
+                anyhow::anyhow!("Setup needs 9 MB of free disk space"),
+                "9 MB",
+            ),
+        ] {
+            let shown = setup_advice(&error);
+            assert!(shown.contains(advice), "{shown}");
         }
     }
 }

@@ -8,7 +8,7 @@ use hype_flow::{
     ui::{Control, Home, Overlay, PAGES, load_fonts},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -77,6 +77,57 @@ fn check_alignment(home: &Home, place: &str) {
         .collect();
     let (left, right, _) = edges(panels[0]);
     same("page title", edges(home.title.upcast_ref()).0, left);
+    let baseline = |label: &gtk::Label| {
+        let top = label.compute_bounds(&home.window).unwrap().y() + label.layout_offsets().1 as f32;
+        top + label.layout().baseline() as f32 / gtk::pango::SCALE as f32
+    };
+    let title = baseline(&home.title);
+    same("status word baseline", baseline(&home.badge), title);
+    let sidebar = home.navigation.parent().unwrap();
+    let middles = |class: &str| -> Vec<f32> {
+        let named = descendants(&sidebar)
+            .into_iter()
+            .filter(|widget| widget.has_css_class(class));
+        named
+            .map(|widget| edges(&widget))
+            .map(|(start, end, _)| (start + end) / 2.0)
+            .collect()
+    };
+    let icons = middles("icon");
+    let buttons = middles("window-button");
+    let corner = if home.window.has_css_class("compact") {
+        buttons.iter().sum::<f32>() / 2.0
+    } else {
+        buttons[1]
+    };
+    for icon in &icons {
+        same("sidebar icon", *icon, icons[0]);
+    }
+    same("window buttons", corner, icons[0]);
+    let names: Vec<_> = descendants(&sidebar)
+        .into_iter()
+        .filter(|widget| widget.is::<gtk::Label>())
+        .collect();
+    for name in &names {
+        same("sidebar text", edges(name).0, edges(&names[0]).0);
+    }
+    let notice = home.notice.parent().unwrap();
+    if notice.is_mapped() {
+        same("message", edges(&notice).0, left);
+        same("message end", edges(&notice).1, right);
+    }
+    for widget in &page {
+        let editor = widget.downcast_ref::<gtk::TextView>();
+        let inset = editor.map_or(0, |editor| editor.left_margin());
+        if editor.is_some() || widget.is::<gtk::Text>() {
+            let start = edges(&widget.parent().unwrap()).0 + 13.0;
+            same("text in a box", edges(widget).0 + inset as f32, start);
+        }
+        if widget.is::<gtk::Button>() || widget.is::<gtk::Entry>() {
+            let height = widget.compute_bounds(&home.window).unwrap().height();
+            same("control height", height, 32.0);
+        }
+    }
     same("status text", edges(home.status.upcast_ref()).0, left);
     same("status word", edges(home.badge.upcast_ref()).1, right);
     if home.save_button.is_mapped() {
@@ -109,6 +160,10 @@ fn check_alignment(home: &Home, place: &str) {
             let lines = label.layout().line_count();
             assert!(lines <= 2, "{place}: {lines} lines in {}", label.text());
             same(&name, edges(label.upcast_ref()).0 + ink, left + 16.0);
+            if label.has_css_class("muted") {
+                let end = edges(label.upcast_ref()).1;
+                same(&format!("{name} text end"), end, edges(&text).1);
+            }
         }
         if stacked {
             for field in std::iter::successors(text.next_sibling(), |field| field.next_sibling()) {
@@ -127,6 +182,23 @@ fn check_alignment(home: &Home, place: &str) {
             "{place}: {name} control covers its text"
         );
         let inside = descendants(&control).pop().unwrap();
+        if let Some(dropdown) = control.downcast_ref::<gtk::DropDown>() {
+            let toggle = dropdown.first_child().and_downcast::<gtk::ToggleButton>();
+            let list = dropdown.last_child().unwrap();
+            let toggle = toggle.unwrap();
+            toggle.set_active(true);
+            settle();
+            draw(&home.window);
+            let inset = |texts: Vec<gtk::Widget>, place: &gtk::Widget| {
+                let text = texts.iter().rfind(|widget| widget.is::<gtk::Label>());
+                text.unwrap().compute_bounds(place).unwrap().x()
+            };
+            let closed = inset(descendants(&toggle), &control);
+            let open = inset(descendants(&list), &list);
+            toggle.set_active(false);
+            settle();
+            same(&format!("{name} choices"), open, closed);
+        }
         let line = match labels.as_slice() {
             [title] => title.upcast_ref(),
             _ => &text,
@@ -138,6 +210,10 @@ fn check_alignment(home: &Home, place: &str) {
 #[test]
 #[ignore = "run under an isolated D-Bus/Wayland session with tools/check-desktop.sh"]
 fn settings_pages_save_validation_compact_layout_and_layer_surface() {
+    let desk = tempfile::tempdir().unwrap();
+    let niri = desk.path().join("config.kdl");
+    // SAFETY: no other thread is running yet.
+    unsafe { std::env::set_var("NIRI_CONFIG", &niri) };
     load_fonts();
     gtk::init().unwrap();
     let app = gtk::Application::builder()
@@ -159,6 +235,8 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     let saved = Rc::new(RefCell::new(Vec::new()));
     let actions = Rc::new(RefCell::new(Vec::new()));
     let saved_copy = saved.clone();
+    let accept = Rc::new(Cell::new(true));
+    let accepted = accept.clone();
     let actions_copy = actions.clone();
     let values = Config {
         server: "/test/old-worker".into(),
@@ -178,8 +256,10 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
         learned.clone(),
         Rc::new(move |name| actions_copy.borrow_mut().push(name.to_string())),
         Rc::new(move |values| {
-            saved_copy.borrow_mut().push(values);
-            true
+            if accepted.get() {
+                saved_copy.borrow_mut().push(values);
+            }
+            accepted.get()
         }),
     );
     home.update("idle", "Ready", true);
@@ -300,19 +380,45 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     );
     shot("vocabulary-off");
     switch("auto_correct").set_active(true);
-    home.navigation
-        .select_row(home.navigation.row_at_index(0).as_ref());
-    home.update(
-        "error",
-        "Could not paste · copy it in Hype Flow under General",
-        true,
-    );
-    assert_eq!(
-        home.notice.text(),
-        "Could not paste. Copy it in Hype Flow under General."
-    );
-    assert!(home.notice.is_mapped());
+    let unpasted = "Could not paste · copy it in Hype Flow under General";
+    home.update("error", unpasted, true);
+    settle();
+    assert_eq!(home.notice.text(), "Could not paste");
+    assert_eq!(home.badge.text(), "Needs attention");
+    check_alignment(&home, "vocabulary with a message");
     shot("error");
+    let root = home.window.clone().upcast::<gtk::Widget>();
+    button(&root, "Copy text").unwrap().emit_clicked();
+    assert_eq!(actions.borrow().last().unwrap(), "copy-last");
+    home.copied("copy-last");
+    assert!(button(&root, "Copied").is_some());
+    (0..6).for_each(|_| settle());
+    assert!(!home.notice.is_mapped());
+    assert_eq!(home.badge.text(), "Ready");
+    home.update("error", unpasted, true);
+    let hide = home.notice.parent().unwrap().last_child().unwrap();
+    hide.downcast::<gtk::Button>().unwrap().emit_clicked();
+    assert!(!home.notice.is_mapped());
+    assert_eq!(home.badge.text(), "Ready");
+    home.open("shortcuts");
+    for (config, badge, action, primary) in [
+        ("binds {}", "Setup needed", "Turn on", true),
+        ("include \"hype-flow.kdl\"", "Ready", "Set up again", false),
+    ] {
+        std::fs::write(&niri, config).unwrap();
+        home.feedback("Test");
+        settle();
+        assert_eq!(home.badge.text(), badge);
+        let button = button(&root, action).unwrap();
+        assert_eq!(button.has_css_class("primary"), primary);
+        check_alignment(&home, action);
+        shot(if primary {
+            "shortcuts-off"
+        } else {
+            "shortcuts-on"
+        });
+    }
+    std::fs::remove_file(&niri).unwrap();
     home.navigation
         .select_row(home.navigation.row_at_index(4).as_ref());
     home.update("idle", "Download the speech model to get started", false);
@@ -351,7 +457,11 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
         assert!(keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &modifiers]));
     };
     capture.button.emit_clicked();
-    assert_eq!(capture.button.label().as_deref(), Some("Press keys…"));
+    assert_eq!(
+        capture.button.label().as_deref(),
+        Some("Press keys, or Escape")
+    );
+    assert!(capture.button.has_css_class("live"));
     press(gdk::Key::Control_L, gdk::ModifierType::CONTROL_MASK);
     assert_eq!(
         home.changes().unwrap().dictation_shortcut,
@@ -365,7 +475,11 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert!(!home.save_button.is_sensitive());
     capture.button.emit_clicked();
     home.navigation.grab_focus();
-    assert_ne!(capture.button.label().as_deref(), Some("Press keys…"));
+    assert_ne!(
+        capture.button.label().as_deref(),
+        Some("Press keys, or Escape")
+    );
+    assert!(!capture.button.has_css_class("live"));
     capture.button.emit_clicked();
     press(gdk::Key::d, gdk::ModifierType::SHIFT_MASK);
     assert_eq!(
@@ -601,6 +715,29 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     home.window.present();
     settle();
     names.set_text("");
+    let warned = || home.notice.is_mapped() && home.notice.text().ends_with("without saving.");
+    accept.set(false);
+    close();
+    assert!(!hidden() && warned());
+    accept.set(true);
+    close();
+    assert!(hidden());
+    assert_eq!(saved.borrow().last().unwrap().prompt, "");
+    home.window.present();
+    settle();
+    names.set_text("niri");
+    home.show_save("saving");
+    close();
+    home.fail("Alt+Space is already used.");
+    home.not_saved();
+    assert!(!hidden() && warned());
+    accept.set(false);
+    close();
+    assert!(hidden());
+    home.window.present();
+    settle();
+    names.set_text("");
+    accept.set(true);
     home.show_save("saving");
     close();
     assert!(!hidden());
@@ -621,6 +758,12 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     models.set_selected(1);
     shot("model-selected");
     assert!(home.download_button.get_visible() && !home.save_button.is_sensitive());
+    home.window.set_visible(false);
+    home.set_downloading(true);
+    home.set_downloading(false);
+    assert!(!home.save_button.is_sensitive());
+    home.window.present();
+    settle();
     models.set_selected(0);
     assert!(!home.download_button.is_visible() && !home.save_button.is_sensitive());
     for (key, control) in &home.controls {
@@ -633,7 +776,6 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
                 dropdown.set_selected(2);
             }
             ("model_variant", Control::Choice(dropdown, _)) => dropdown.set_selected(1),
-            ("corrections", Control::Text(buffer)) => buffer.set_text("open ai => OpenAI"),
             _ => {}
         }
     }
@@ -648,7 +790,6 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     assert_eq!(config.cancel_shortcut, "Mod+Ctrl+Escape");
     assert!(!config.paste);
     assert_eq!(config.boost_score, 2.5);
-    assert_eq!(config.corrections, "open ai => OpenAI");
     assert_eq!(config.model, values.model);
     assert_eq!(config.model_variant, values.model_variant);
     assert_eq!(config.feature_dim, values.feature_dim);
@@ -680,9 +821,27 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     home.progress("Downloading… 25%");
     home.navigation
         .select_row(home.navigation.row_at_index(4).as_ref());
+    let bar = descendants(&home.stack)
+        .into_iter()
+        .find(|widget| widget.is::<gtk::ProgressBar>())
+        .unwrap();
+    let row = home.download_button.parent().unwrap();
+    let ends = [&bar, &row].map(|widget| {
+        let bounds = widget.compute_bounds(&home.window).unwrap();
+        bounds.x() + bounds.width()
+    });
+    assert_eq!(ends[0], ends[1]);
     shot("model-downloading");
     home.set_downloading(false);
     assert!(home.download_button.is_sensitive());
+    home.download_failed("Check your internet connection and try again.");
+    shows("Download did not finish");
+    models.set_selected(0);
+    assert!(!home.download_button.is_visible());
+    assert!(home.save_button.is_sensitive());
+    assert_eq!(home.changes().unwrap().model_variant, "unified");
+    models.set_selected(2);
+    shows("Not in use yet");
     let many: Vec<_> = (0..101).map(|index| format!("name{index}")).collect();
     names.set_text(&many.join(", "));
     assert!(!home.save_button.has_css_class("saved"));
