@@ -332,13 +332,16 @@ os.execv("/usr/bin/niri", ["/usr/bin/niri", *sys.argv[1:]])
             group.activate_action("voice", None)
             wait(lambda: phase("recording"), "voice setup recording")
             wait(lambda: state()[3] >= 0.35, "voice setup recording duration")
+            assert not list((root / "state").rglob("*.pcm")), "Voice setup saved audio"
             group.activate_action("voice", None)
             wait(lambda: phase("idle"), "voice setup ends without delivery")
             assert text() == "OpenAI hello.", "Voice setup pasted text"
+            assert cleaned.read_text() == "OpenAI hello.", "Voice setup kept text"
             editor.get_buffer().set_text("")
             for _ in range(2):
                 group.activate_action("toggle", None)
                 wait(lambda: phase("recording"), "overlapping recording")
+                group.activate_action("voice-cancel", None)
                 wait(lambda: state()[3] >= 0.35, "overlapping recording duration")
                 group.activate_action("toggle", None)
                 wait(lambda: phase("transcribing"), "overlapping decode")

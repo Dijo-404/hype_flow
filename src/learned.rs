@@ -32,7 +32,7 @@ const RULE_VOTES: u32 = 2;
 const VOTE_DAYS: u64 = 60;
 const HEARD_FORMS: usize = 5;
 const ALONE_FORMS: usize = 3;
-pub const ALONE_VOTES: u32 = 3;
+const ALONE_VOTES: u32 = 2;
 const ALIGNMENT_LIMIT: usize = 2_000_000;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -88,14 +88,13 @@ impl Term {
             .or_insert(votes);
     }
 
-    fn hear_alone(&mut self, heard: &str, votes: u32) {
+    fn hear_alone(&mut self, heard: &str) {
         if self.alone.len() == ALONE_FORMS && !self.alone.contains_key(heard) {
             let weakest = self.alone.iter().min_by_key(|(_, votes)| **votes);
             let weakest = weakest.map(|(heard, _)| heard.clone());
             self.alone.remove(&weakest.unwrap());
         }
-        let known = self.alone.entry(heard.into()).or_default();
-        *known = (*known + votes).min(ALONE_VOTES);
+        self.alone.insert(heard.into(), ALONE_VOTES);
     }
 
     pub fn heard_as(&self) -> Vec<&str> {
@@ -636,10 +635,22 @@ fn today() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 86_400)
 }
 
-fn can_stand_for(heard: &str, vocabulary: &[String]) -> bool {
+pub(crate) fn everyday(heard: &str) -> bool {
+    let small = |word: &str| word.split(['\'', '’']).next().is_some_and(is_small_word);
+    heard.split(' ').all(small)
+}
+
+fn reserved(values: &Config) -> Result<Vec<String>> {
+    let mut words = terms(&values.prompt)?;
+    let fixed = corrections(&values.corrections)?;
+    words.extend(fixed.into_iter().map(|(heard, _)| heard));
+    Ok(words)
+}
+
+fn can_stand_for(heard: &str, reserved: &[String]) -> bool {
     let words: Vec<_> = heard.split(' ').map(key).collect();
     (1..=40).contains(&heard.len())
-        && !contains_term(&words, vocabulary)
+        && !contains_term(&words, reserved)
         && whole_command(heard).is_none()
 }
 
@@ -779,8 +790,8 @@ impl Learned {
     pub fn alone(&self) -> Vec<(String, String)> {
         let terms = lock(&self.terms);
         let forms = terms.iter().flatten().flat_map(|term| {
-            let heard = term.alone.iter().filter(|(_, votes)| **votes >= RULE_VOTES);
-            heard.map(|(heard, _)| (heard.clone(), term.word.clone()))
+            let heard = term.alone.keys();
+            heard.map(|heard| (heard.clone(), term.word.clone()))
         });
         forms.collect()
     }
@@ -791,11 +802,11 @@ impl Learned {
         let Some((_, word)) = known.filter(|_| values.auto_correct) else {
             return Ok(None);
         };
-        let vocabulary = terms(&values.prompt)?;
-        let word = vocabulary
-            .iter()
-            .find(|term| casefold(term) == casefold(&word))
-            .filter(|_| can_stand_for(&said, &vocabulary));
+        let reserved = reserved(values)?;
+        let word = terms(&values.prompt)?
+            .into_iter()
+            .find(|term| casefold(term) == casefold(&word));
+        let word = word.filter(|_| can_stand_for(&said, &reserved));
         Ok(word.map(|word| {
             let stop = text.trim_end().ends_with('.') && !word.ends_with('.');
             format!("{word}{}", if stop { "." } else { "" })
@@ -808,16 +819,15 @@ impl Learned {
         readings: &[String],
         values: &Config,
     ) -> Result<Vec<String>> {
-        let vocabulary = terms(&values.prompt)?;
+        let reserved = reserved(values)?;
         let taken = self.alone();
         let mut forms = BTreeMap::<String, usize>::new();
         for reading in readings {
             *forms.entry(spoken(reading)).or_default() += 1;
         }
         forms.retain(|heard, times| {
-            let small = |word: &str| word.split(['\'', '’']).next().is_some_and(is_small_word);
-            can_stand_for(heard, &vocabulary)
-                && (*times > 1 || !heard.split(' ').all(small))
+            can_stand_for(heard, &reserved)
+                && (*times > 1 || !everyday(heard))
                 && !taken
                     .iter()
                     .any(|(known, other)| known == heard && casefold(other) != casefold(word))
@@ -830,7 +840,7 @@ impl Learned {
         let day = today()?;
         let _session = lock(&self.session);
         self.change(|terms| {
-            named(terms, word, day).hear_alone(heard, ALONE_VOTES);
+            named(terms, word, day).hear_alone(heard);
             for term in terms.iter_mut() {
                 if !vocabulary.contains(&casefold(&term.word)) {
                     term.alone.clear();
@@ -851,7 +861,7 @@ impl Learned {
         })
     }
 
-    fn vote_alone(&self, values: &Config, copied: &str, day: u64) -> Result<()> {
+    fn reject_alone(&self, copied: &str) -> Result<()> {
         let mut session = lock(&self.session);
         let clipboard = digest(copied.trim());
         if std::mem::replace(&mut session.clipboard, clipboard) == clipboard {
@@ -860,45 +870,25 @@ impl Learned {
         let Some(last) = session.recent.back() else {
             return Ok(());
         };
-        let (heard, copied) = (spoken(&last.raw), spoken(copied));
-        if copied == spoken(&last.pasted) {
-            return Ok(());
-        }
-        let vocabulary = terms(&values.prompt)?;
-        let wanted = vocabulary.iter().find(|term| {
-            spoken(term) == copied
-                && sounds_like(&key(&heard), &key(term))
-                && can_stand_for(&heard, &vocabulary)
-        });
-        if wanted.is_none() && copied != heard {
+        let heard = spoken(&last.raw);
+        if spoken(copied) != heard || spoken(&last.pasted) == heard {
             return Ok(());
         }
         self.change(|terms| {
             for term in terms.iter_mut() {
-                if Some(casefold(&term.word)) != wanted.map(|word| casefold(word))
-                    && let Some(votes) = term.alone.get_mut(&heard)
-                {
-                    *votes -= 1;
-                }
-                term.alone.retain(|_, votes| *votes > 0);
-            }
-            if let Some(word) = wanted {
-                named(terms, word, day).hear_alone(&heard, 1);
+                term.alone.retain(|known, votes| {
+                    *votes = votes.saturating_sub(u32::from(*known == heard));
+                    *votes > 0
+                });
             }
             tidy(terms);
         })
     }
 
-    pub fn observe(
-        &self,
-        values: &Config,
-        raw: &str,
-        pasted: &str,
-        copied: Option<&str>,
-    ) -> Result<Vec<String>> {
+    pub fn observe(&self, raw: &str, pasted: &str, copied: Option<&str>) -> Result<Vec<String>> {
         let day = today()?;
         if let Some(copied) = copied {
-            self.vote_alone(values, copied, day)?;
+            self.reject_alone(copied)?;
         }
         self.observe_on(day, raw, pasted, copied)
     }
@@ -1597,6 +1587,7 @@ mod tests {
             .teach_alone("WhatsApp", "what's up", &values)
             .unwrap();
         assert!(offers("Learn", ["What's up"; 3]).is_empty());
+        assert!(everyday("what's up") && !everyday("watts up"));
         let none = learned.misheard("Learn", &["Lan".into()], &Config::default());
         assert_eq!(none.unwrap(), ["lan"]);
     }
@@ -1623,6 +1614,10 @@ mod tests {
                 auto_correct: false,
                 ..values.clone()
             },
+            Config {
+                corrections: "What's up => Hello there".into(),
+                ..values.clone()
+            },
         ];
         for values in off {
             assert!(learned.whole("What's up?", &values).unwrap().is_none());
@@ -1633,38 +1628,41 @@ mod tests {
         assert_eq!(learned.alone().len(), ALONE_FORMS);
         learned.forget_alone(Some("lots up")).unwrap();
         assert_eq!(learned.alone().len(), ALONE_FORMS - 1);
+        let fewer = Config {
+            prompt: "Learn".into(),
+            ..Config::default()
+        };
+        learned.teach_alone("Learn", "lan", &fewer).unwrap();
+        assert_eq!(learned.alone(), [("lan".into(), "Learn".into())]);
         learned.forget_alone(None).unwrap();
         assert!(learned.is_empty());
     }
 
     #[test]
-    fn it_takes_two_corrections_to_add_or_end_a_whole_dictation_form() {
+    fn only_two_corrections_end_a_form_and_none_adds_one() {
         let (_directory, learned) = fresh();
         let values = named_words();
         let fix = |raw: &str, pasted: &str, copied: &str| {
-            learned.observe(&values, raw, pasted, None).unwrap();
+            learned.observe(raw, pasted, None).unwrap();
             for copied in [copied, copied, "unrelated words"] {
-                learned.observe(&values, "", "", Some(copied)).unwrap();
+                learned.observe("", "", Some(copied)).unwrap();
             }
         };
-        fix("Watts up.", "Watts up.", "WhatsApp");
-        assert!(whole(&learned, "Watts up").is_none());
-        fix("Watts up.", "Watts up.", "WhatsApp");
-        assert!(whole(&learned, "Watts up").is_some());
-        fix("Something else.", "Something else.", "WhatsApp");
-        assert_eq!(learned.alone().len(), 1);
-
+        for _ in 0..3 {
+            fix("What's up?", "What's up?", "WhatsApp");
+        }
+        assert!(learned.alone().is_empty());
         learned
             .teach_alone("WhatsApp", "what's up", &values)
             .unwrap();
+        fix("Something else.", "Something else.", "What's up?");
+        fix("What's up?", "What's up?", "What's up?");
         fix("What's up?", "WhatsApp", "What's up?");
         assert!(whole(&learned, "What's up?").is_some());
-        learned
-            .observe(&values, "What's up?", "WhatsApp", None)
-            .unwrap();
+        learned.observe("What's up?", "WhatsApp", None).unwrap();
         learned.ignore("What's up?");
         for copied in ["What's up?", "unrelated words"] {
-            learned.observe(&values, "", "", Some(copied)).unwrap();
+            learned.observe("", "", Some(copied)).unwrap();
         }
         assert!(whole(&learned, "What's up?").is_some());
         fix("What's up?", "WhatsApp", "What's up?");

@@ -594,13 +594,14 @@ fn remove_repetitions(
 }
 
 fn said_once<'a>(text: &'a str, vocabulary: &[(String, String)]) -> Cow<'a, str> {
+    let bare = |word: &str| casefold(word.trim_matches(['.', ',', '!', '?']));
     let words: Vec<_> = text
         .split(whitespace)
-        .filter(|word| !key(word).is_empty())
+        .filter(|word| !bare(word).is_empty())
         .collect();
     let repeated = vocabulary.iter().find_map(|(term, _)| {
-        let (size, term) = (term.split(' ').count(), key(term));
-        let mut said = words.chunks(size).map(|part| key(&part.concat()));
+        let (size, term) = (term.split(' ').count(), bare(term));
+        let mut said = words.chunks(size).map(|part| bare(&part.join(" ")));
         (words.len() > size
             && !crate::restarts::legitimate_double(&term)
             && said.all(|part| part == term))
@@ -746,7 +747,8 @@ pub fn process_with_confidence(
     } else {
         &[]
     };
-    let text = &*said_once(text, boosted);
+    let once = values.remove_repetitions.then(|| said_once(text, boosted));
+    let text = once.as_deref().unwrap_or(text);
     let compiled = compiled(values, &vocabulary, learned)?;
     let Compiled {
         blocked,
@@ -1018,7 +1020,7 @@ mod product_tests {
     #[test]
     fn a_doubled_vocabulary_word_is_written_once() {
         let mut values = Config {
-            prompt: "Niri, Hype Flow, Very".into(),
+            prompt: "Niri, Hype Flow, Very, C, C++, C#".into(),
             vocabulary_boosting: true,
             ..Config::default()
         };
@@ -1029,10 +1031,15 @@ mod product_tests {
             ("Niri. Niri.", "Niri."),
             ("Hype flow. Hype Flow.", "Hype Flow."),
             ("Very very very.", "Very Very Very."),
+            ("C, C++, C#.", "C, C++, C#."),
+            ("C++. C++.", "C++."),
             ("Ask Duran Duran now.", "Ask Duran Duran now."),
         ] {
             assert_eq!(process(text, &values).unwrap(), wanted);
         }
+        values.remove_repetitions = false;
+        assert_eq!(process("Niri. Niri.", &values).unwrap(), "Niri. Niri.");
+        values.remove_repetitions = true;
         values.prompt = "Duran".into();
         values.vocabulary_boosting = false;
         let text = "Ask Duran Duran now.";

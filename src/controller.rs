@@ -30,6 +30,7 @@ pub struct Session {
     pub closing: bool,
     pub jobs: VecDeque<Job>,
     pub delivering: Option<Arc<AtomicBool>>,
+    pub lesson: Option<u64>,
 }
 
 impl Default for Session {
@@ -43,6 +44,7 @@ impl Default for Session {
             closing: false,
             jobs: VecDeque::new(),
             delivering: None,
+            lesson: None,
         }
     }
 }
@@ -72,6 +74,27 @@ impl Session {
         self.generation += 1;
         self.phase = "starting";
         Some(self.generation)
+    }
+
+    pub fn start_lesson(&mut self) -> Option<u64> {
+        if self
+            .jobs
+            .iter()
+            .any(|job| self.lesson == Some(job.generation))
+        {
+            return None;
+        }
+        self.lesson = Some(self.start()?);
+        self.lesson
+    }
+
+    pub fn newest_is_lesson(&self) -> bool {
+        let newest = if self.capturing() {
+            Some(self.generation)
+        } else {
+            self.jobs.back().map(|job| job.generation)
+        };
+        newest.is_some() && newest == self.lesson
     }
 
     pub fn frame(&mut self, generation: u64) -> bool {
@@ -243,6 +266,27 @@ mod tests {
         state.start().unwrap();
         state.stop(None, true).unwrap();
         assert!(state.accidental(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_setup_reading_is_told_apart_from_a_dictation() {
+        let mut state = idle();
+        assert!(!state.newest_is_lesson());
+        state.start().unwrap();
+        assert!(!state.newest_is_lesson() && state.start_lesson().is_none());
+        state.stop(None, false).unwrap();
+        let lesson = state.start_lesson().unwrap();
+        assert!(state.newest_is_lesson());
+        state.stop(None, false).unwrap();
+        assert!(state.newest_is_lesson() && state.start_lesson().is_none());
+        assert_eq!(state.lesson, Some(lesson));
+        state.start().unwrap();
+        assert!(!state.newest_is_lesson());
+        state.stop(None, false).unwrap();
+        assert!(!state.newest_is_lesson());
+        assert!(state.cancel() && state.newest_is_lesson());
+        assert!(state.cancel() && !state.newest_is_lesson());
+        assert!(state.start_lesson().is_some());
     }
 
     #[test]

@@ -589,20 +589,25 @@ sentence context turned 40 of 120 “what’s up” clips into a name.
 With boosting on, a short vocabulary word dictated on its own is often written several times:
 “Sheila sheila sheila.” Three or more copies were dropped as an echo, so the dictation was
 lost, and “Marvin. Marvin.” stayed doubled. The word is now written once. On 20 clips of
-silence or noise with each of two vocabularies nothing was written, before or after.
+silence or noise with each of two vocabularies nothing was written, before or after. On 148
+clips of real background noise with each of three vocabularies the old and new text were equal.
 
-**Voice setup** in the settings window is optional. The user says each vocabulary word alone
-three times. What the recognizer wrote instead is shown as a pair, and the user accepts or
-refuses it. An accepted pair changes a dictation only when it is the whole text. A form is not
-offered when it contains a vocabulary word, is a spoken command, already stands for another
-word, or holds only words among the 300 most common and was heard once. A word keeps at most
-three forms. The pairs are stored in `learned.json`; older files load unchanged, but an older
-version of the app cannot read a file with pairs and turns its word learning off. Audio and
-sentences are not stored.
+The copies must be the same word apart from `. , ! ?`, so “C, C++, C#.” stays, and the rule is
+off when removing repetitions is off. A real double name in the vocabulary, such as “New York,
+New York.” said alone, is also written once.
 
-A later correction changes the same data: a whole dictation that sounds like a vocabulary word
-and is corrected to it counts one vote, and putting the heard words back takes one away. It
-takes two votes to add a form and two to end an accepted one.
+**Voice setup** in the settings window is optional and helps with words that are regularly
+misheard. The user says each vocabulary word alone three times. What the recognizer wrote
+instead is shown as a pair, and the user accepts or refuses it. An accepted pair changes a
+dictation only when it is the whole text. A form is not offered when it contains a vocabulary
+word or the left side of a “Fix a word” rule, is a spoken command, or already stands for another
+word. A form made only of the 300 most common words is offered when it was heard twice, with
+“No” as the focused answer. A word keeps at most three forms. The pairs are stored in
+`learned.json`; older files load unchanged, but an older version of the app cannot read a file
+with pairs and turns its word learning off. Audio and sentences are not stored.
+
+Corrections never add a pair, because an everyday phrase could then become a name without a
+question. Putting the heard words back twice ends an accepted pair.
 
 The numbers replay recognizer text through the final learning and cleanup code. “Right” means
 that the text is the word, written once. Three readings teach and the speaker's other clips
@@ -610,23 +615,33 @@ count. The first three rows are one-second clips of real speakers from Speech Co
 4.0), averaged over five random choices of the readings; the words stand in for names. An
 earlier study chose the rule and its limit on common words after seeing the second and last
 rows; the third row was made after the rule was fixed. The last row uses two sets of synthetic
-voices.
+voices. “Everyday refused” accepts every pair except those where “No” is focused.
 
-| Word said alone, later clips              | Before | Written once | With voice setup |
-| ----------------------------------------- | ------ | ------------ | ---------------- |
-| Marvin, Sheila, Visual, 151 speakers, 188 | 85.4   | 154.8        | 162.0            |
-| Learn, Follow, 195 speakers, 513          | 306.0  | 354.8        | 411.8            |
-| Backward, Forward, Bird, Tree, 47, 73     | 51.0   | 66.0         | 71.0             |
-| 21 hard names, 12 synthetic voices, 528   | 176    | 176          | 292              |
+| Word said alone, later clips              | Before | Written once | Everyday refused | All accepted |
+| ----------------------------------------- | ------ | ------------ | ---------------- | ------------ |
+| Marvin, Sheila, Visual, 151 speakers, 188 | 85.4   | 154.8        | 162.0            | 162.0        |
+| Learn, Follow, 195 speakers, 513          | 306.0  | 354.8        | 395.2            | 411.8        |
+| Backward, Forward, Bird, Tree, 47, 73     | 51.0   | 66.0         | 71.0             | 71.0         |
+| 21 hard names, 12 synthetic voices, 528   | 176    | 176          | 271              | 292          |
 
+- For real speakers the setup gain rests on few words: Learn and Follow, which were seen before
+  the rule was chosen, and in the fresh third row only Forward. Backward, Bird and Tree gained
+  nothing, and neither did Happy, House and Cat from 64 other speakers (71.4 of 72 with and
+  without). Writing the word once holds in all of these sets.
+- 14 other names from 8 synthetic voices: 92 of 336 right without setup, 151 with everyday pairs
+  refused, 199 with all accepted. Accepting all turned 47 of 544 short ordinary clips into a
+  name, 24 of them right before, mostly “No.” for Noor and “One.” for Bun. With everyday pairs
+  refused it was 14, 1 of them right before.
 - Over all clips of a word alone, 192 of 285 were right before and 256 after for the third
   row, and 421 and 897 of 1,029 for the first. These need no setup.
 - The gain is partly personal: with the pairs of another speaker the second row reached
   376.8 and the third 66.0.
 - Of 2,280 clips of other single words by the real speakers, the pairs changed none. Of 1,188
-  synthetic ordinary clips they changed 3, each “What’s up?” said alone.
-- Corrections alone did not help the real speakers, who had too few clips each. For the
-  synthetic voices they raised 184.6 to 204.0 of 528; after voice setup they added 2.
+  synthetic ordinary clips they changed 3, each “What’s up?” said alone, and none with
+  everyday pairs refused.
+- Adding pairs from corrections was removed. It did nothing for the real speakers, raised the
+  synthetic voices from 184.6 to 204.0 of 528 without setup and added 2 after it, and cost 2.6
+  of 27 right ordinary clips.
 - Cleanup takes about 0.03 ms longer with 100 words and 300 pairs. The worker is unchanged.
 - On the 834 general clips Whisper errors were 1,432 before and after. One of the 1,039 clips
   of the seven regular sets changed, a capital that came from the recognizer itself. The

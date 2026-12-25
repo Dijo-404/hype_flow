@@ -307,10 +307,11 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     click("Start");
     shows("Add a name under Your words");
     home.saved(Config {
-        prompt: "WhatsApp, Niri".into(),
+        prompt: "++, WhatsApp, Niri".into(),
         ..values.clone()
     });
     click("Start");
+    shows("Word 1 of 2");
     for reading in ["What's up?", "", "WhatsApp.", "what's up"] {
         shows("Say only “WhatsApp”");
         click("Say it");
@@ -323,6 +324,16 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
         settle();
     }
     shows("When you say only “what's up”, write “WhatsApp”?");
+    let focused = gtk::prelude::GtkWindowExt::focus(&home.window).unwrap();
+    assert_eq!(
+        focused
+            .downcast_ref::<gtk::Button>()
+            .unwrap()
+            .label()
+            .unwrap(),
+        "No"
+    );
+    assert!(focused.has_css_class("primary"));
     shot("voice-setup-question");
     click("Yes");
     assert_eq!(
@@ -337,11 +348,34 @@ fn settings_pages_save_validation_compact_layout_and_layer_surface() {
     click("Say it");
     home.window.set_visible(false);
     settle();
-    assert_eq!(actions.borrow().last().unwrap(), "cancel");
+    assert_eq!(actions.borrow().last().unwrap(), "voice-cancel");
+    home.update("recording", "Listening", true);
     home.window.present();
     settle();
     click("Start");
     shows("Word 2 of 2");
+    let main = |text: &str| button(home.stack.upcast_ref(), text).unwrap();
+    assert!(!main("Say it").is_sensitive());
+    home.update("idle", "Ready", true);
+    click("Say it");
+    home.voice.ended("Hype Flow is busy · Wait a moment");
+    shows("Wait a moment. Say it again.");
+    click("Say it");
+    for state in ["recording", "transcribing", "starting", "recording"] {
+        home.update(state, state, true);
+    }
+    assert!(!main("Wait…").is_sensitive());
+    home.voice.heard("Niri.");
+    shows("Reading 2 of 3");
+    home.update("idle", "Ready", true);
+    home.saved(Config {
+        prompt: "Grafana, WhatsApp, Niri".into(),
+        ..values.clone()
+    });
+    click("Start");
+    shows("Word 1 of 3");
+    click("Skip");
+    click("Skip");
     click("Skip");
     shows("You can do it again at any time.");
     shot("voice-setup-done");

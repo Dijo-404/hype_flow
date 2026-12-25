@@ -74,7 +74,6 @@ struct AppState {
     values: Config,
     runtime: PathBuf,
     session: Session,
-    lesson: Option<u64>,
     engine: Arc<Engine>,
     learned: Arc<Learned>,
     recorder: Option<Recorder>,
@@ -152,16 +151,21 @@ fn clean(
     cleanup::process_with_confidence(&heard.text, values, &heard.words, &rules)
 }
 
+fn saves_audio(values: &Config, lesson: bool) -> bool {
+    !lesson && (values.recover_recordings || values.history_enabled)
+}
+
 fn finish_recognition(
     transcript: crate::backend::Transcription,
     values: &Config,
     learned: &Learned,
     engine: &Engine,
+    lesson: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<(String, String, Option<String>)> {
     anyhow::ensure!(!cancelled(), "Speech inference cancelled");
-    if transcript.text.is_empty() {
-        return Ok((String::new(), String::new(), None));
+    if lesson || transcript.text.is_empty() {
+        return Ok((transcript.text, String::new(), None));
     }
     let cleaned = clean(&transcript, values, learned)?;
     let cleaned = engine.fix_grammar(cleaned, values, &cancelled);
@@ -439,7 +443,7 @@ impl AppState {
                 if self.session.capturing() {
                     self.held |= self.stop_pending.take_if(|cut| cut.is_none()).is_some();
                 } else if self.session.ready {
-                    self.held = self.start();
+                    self.held = self.start(false);
                 } else if !self.session.occupied() {
                     self.warm();
                 }
@@ -487,34 +491,27 @@ impl AppState {
                 } else if !self.session.ready {
                     self.warm();
                 } else {
-                    self.start();
+                    self.start(false);
                 }
             }
             "voice" => {
-                if self.downloading || !setup::assets_ready(&self.values) {
-                    self.show();
-                } else if self.session.capturing() {
-                    if self.lesson == Some(self.session.generation) {
-                        self.stop(None);
-                    }
-                } else if !self.session.occupied() && !self.session.ready {
+                let ready = !self.downloading && setup::assets_ready(&self.values);
+                if self.session.capturing() && self.session.newest_is_lesson() {
+                    self.stop(None);
+                } else if ready && !self.session.occupied() && !self.session.ready {
                     self.warm();
-                } else {
-                    self.lesson = Some(self.session.generation + 1);
-                    if !self.start() {
-                        self.lesson = None;
-                        if let Some(home) = &self.home {
-                            home.voice
-                                .update("idle", "Hype Flow is busy · Wait a moment");
-                        }
-                    }
+                } else if !(ready && self.start(true))
+                    && let Some(home) = &self.home
+                {
+                    home.voice.ended("Hype Flow is busy · Wait a moment");
                 }
             }
+            "voice-cancel" if self.session.newest_is_lesson() => self.cancel(),
             _ => {}
         }
     }
 
-    fn start(&mut self) -> bool {
+    fn start(&mut self, lesson: bool) -> bool {
         if self.recovering {
             if let Some(home) = &self.home {
                 home.fail("Still saving an interrupted recording. Try again in a moment.");
@@ -522,7 +519,12 @@ impl AppState {
             return false;
         }
         let fresh = !self.session.unfinished();
-        let Some(generation) = self.session.start() else {
+        let started = if lesson {
+            self.session.start_lesson()
+        } else {
+            self.session.start()
+        };
+        let Some(generation) = started else {
             return false;
         };
         if fresh {
@@ -543,8 +545,7 @@ impl AppState {
         let hold = self.values.keep_mic_ready;
         let engine = self.engine.clone();
         let maximum_seconds = self.values.max_piece_seconds as usize;
-        let recover_audio = self.lesson != Some(generation)
-            && (self.values.recover_recordings || self.values.history_enabled);
+        let recover_audio = saves_audio(&self.values, lesson);
         let values = self.values.clone();
         let learned = self.learned.clone();
         self.workers.push(thread::spawn(move || {
@@ -611,7 +612,7 @@ impl AppState {
         let values = self.values.clone();
         let tx = self.tx.clone();
         let runtime = self.runtime.clone();
-        let lesson = self.lesson == Some(generation);
+        let lesson = self.session.newest_is_lesson();
         let recording_epoch = engine.recording_epoch();
         let spool = self.recording_spool.take();
         let stopped = Instant::now();
@@ -646,11 +647,8 @@ impl AppState {
                     engine.transcribe_detailed_scoped(tail, recording_epoch, &|| false)
                 })?;
                 let silent = committed.text.is_empty() && !pcm.iter().any(|byte| *byte != 0);
-                if lesson {
-                    return Ok((committed.text, String::new(), None, silent, stopped));
-                }
                 let (raw, text, note) =
-                    finish_recognition(committed, &values, &learned, &engine, cancelled)?;
+                    finish_recognition(committed, &values, &learned, &engine, lesson, cancelled)?;
                 if let (Some(_), Some(note)) = (cut_short, &note) {
                     eprintln!("{note}");
                 }
@@ -801,7 +799,7 @@ impl AppState {
                 engine.ensure_scoped(epoch, &cancelled)?;
                 let transcript = engine.transcribe_detailed_scoped(&pcm, epoch, &cancelled)?;
                 let (raw, text, note) =
-                    finish_recognition(transcript, &values, &learned, &engine, cancelled)?;
+                    finish_recognition(transcript, &values, &learned, &engine, false, cancelled)?;
                 Ok((raw, text, note, false, Instant::now()))
             })();
             let _ = tx.send_blocking(Event::Transcribed(generation, result));
@@ -894,7 +892,7 @@ impl AppState {
                 }
             };
             self.session.ready = true;
-            if self.lesson == Some(job.generation) {
+            if self.session.lesson == Some(job.generation) {
                 if let Some(home) = &self.home {
                     home.voice.heard(&raw);
                 }
@@ -946,7 +944,7 @@ impl AppState {
                     }
                 });
                 let _ = tx.send_blocking(Event::Delivered(result));
-                match learned.observe(&values, &raw, &text, copied.as_deref()) {
+                match learned.observe(&raw, &text, copied.as_deref()) {
                     Ok(words) if words.is_empty() => {}
                     Ok(words) => {
                         let _ = tx.send_blocking(Event::Learned(job.generation, words));
@@ -1239,7 +1237,6 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
                 values: values.clone(),
                 runtime: runtime.clone(),
                 session: Session::default(),
-                lesson: None,
                 engine: Arc::new(
                     Engine::new(values.clone(), runtime.clone()).with_learned(learned.clone()),
                 ),
@@ -1281,6 +1278,7 @@ pub fn run(values: Config) -> Result<glib::ExitCode> {
             "retry-history",
             "clear-recordings",
             "voice",
+            "voice-cancel",
             "press",
             "release",
             "quit",
@@ -1430,7 +1428,9 @@ mod finish_tests {
         };
         let learned = Learned::load("/nonexistent/learned.json".into());
         let engine = Engine::new(values.clone(), PathBuf::new());
-        assert!(finish_recognition(transcript, &values, &learned, &engine, || true).is_err());
+        assert!(
+            finish_recognition(transcript, &values, &learned, &engine, false, || true).is_err()
+        );
     }
 
     #[test]
@@ -1470,7 +1470,38 @@ mod finish_tests {
             "final words"
         );
         assert!(!root.join("ran").exists());
-        finish_recognition(transcript, &values, &learned, &engine, || false).unwrap();
+        let setup = crate::backend::Transcription {
+            text: "setup reading".into(),
+            ..Default::default()
+        };
+        let read = finish_recognition(setup, &values, &learned, &engine, true, || false);
+        assert_eq!(read.unwrap(), ("setup reading".into(), String::new(), None));
+        finish_recognition(transcript, &values, &learned, &engine, false, || false).unwrap();
+    }
+
+    #[test]
+    fn a_setup_reading_is_never_saved_and_an_accepted_pair_is_written() {
+        let mut values = Config {
+            prompt: "WhatsApp".into(),
+            history_enabled: true,
+            recover_recordings: false,
+            ..Config::default()
+        };
+        assert!(saves_audio(&values, false) && !saves_audio(&values, true));
+        (values.history_enabled, values.recover_recordings) = (false, true);
+        assert!(saves_audio(&values, false) && !saves_audio(&values, true));
+
+        let directory = tempfile::tempdir().unwrap();
+        let learned = Learned::load(directory.path().join("learned.json"));
+        let heard = crate::backend::Transcription {
+            text: "Watts up.".into(),
+            ..Default::default()
+        };
+        assert_eq!(clean(&heard, &values, &learned).unwrap(), "Watts up.");
+        learned
+            .teach_alone("WhatsApp", "watts up", &values)
+            .unwrap();
+        assert_eq!(clean(&heard, &values, &learned).unwrap(), "WhatsApp.");
     }
 
     #[test]
