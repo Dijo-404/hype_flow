@@ -659,6 +659,14 @@ words. Of 728 synthetic clips with names or similar words, one text in loud nois
 file.”, was lost. A vocabulary with a slash in a term does not get this check. The echo rule has a
 price that is not solved: “Claude” said once was written three times and dropped in 7 of 48 clips.
 
+A second check used other voices, partly real recordings. On 660 new near-silent or distant
+clips the pasted names fell from 26 to 17. The price is a few short texts that vanish: 2 of 1,200
+synthetic short commands with a name (“Claude, please.” almost inaudible, “Open Dijo.” in noise as
+loud as the voice) and 6 of 1,500 names cut out of real sentences, mostly in loud noise. The
+rule never acted in 396 whole real sentences or 240 long dictations ending with a name. An extra
+limit on the name's own score would keep more real names, but also more invented ones such as
+“Philip Philippe”, so it was not added.
+
 ## Missing small words
 
 Nothing was changed. A small word missing from otherwise correct text occurs about
