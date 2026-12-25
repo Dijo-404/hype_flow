@@ -53,7 +53,7 @@ blocked_words = "um, uh, erm, umm, uhh"
 # ("it will it will be"), and of cut-off starts ("th the").
 # Legitimate doubles (had, that, very, no, yes, ha, so) remain unchanged.
 remove_repetitions = true
-# General > Last dictation, as first heard recovers recognition before text cleanup.
+# General > Last dictation > As first heard recovers recognition before text cleanup.
 
 # Advanced evaluation controls. Defaults stay unchanged until corpus measurements
 # establish a better accuracy/latency trade-off. Beam paths apply only to boosting.
@@ -81,7 +81,7 @@ normalize_gain = true
 # Optional private audio storage under $XDG_STATE_HOME/hype-flow (default: off).
 # Recovery stores failed/interrupted recordings; history stores successful ones.
 # Each collection keeps the latest 20 WAVs, mode 0600 in mode-0700 directories.
-# Disabling these settings stops future persistence; General > Saved recordings > Delete
+# Disabling these settings stops future persistence; Advanced > Saved recordings > Delete…
 # removes existing saved audio. Retry copies text instead of targeting another app.
 recover_recordings = false
 history_enabled = false

@@ -32,7 +32,7 @@ Hype Flow is a native Linux dictation app for niri. Press a shortcut, speak, and
 
 ### Features
 
-- **Dictate without leaving your app.** The recording capsule keeps focus on your text field. Click it to finish or right-click to cancel.
+- **Dictate without leaving your app.** The floating bar keeps focus on your text field. Click it to finish or right-click to cancel.
 - **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the speech and punctuation models take about 671 MB on disk, and the grammar model about 114 MB more. The whole app peaks at about 1 GB of memory while it transcribes. On other CPUs the speech worker alone peaked at about 1.2 GB, measured without the grammar model. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 140 to 145 MB on disk, and their worker peaked at about 480 MB, also without the grammar model.
 - **Keep your preferred spellings.** Add vocabulary and exact text corrections, filter filler words, and copy the original recognition result whenever you need it.
 - **Work with longer dictation.** Capture up to five minutes. Hype Flow prefers pauses when splitting audio and decodes completed pieces while you speak. When a full stop is missing between two pieces, or at a clear pause in a long stretch without one, it adds one if a small punctuation model agrees.
@@ -154,7 +154,7 @@ journalctl --user -u HypeFlow       # Read the logs.
 
 To change a shortcut, click **Dictate** or **Cancel** under **Shortcuts**, press the new combination, and choose **Save changes**. Hype Flow validates the niri config, rejects conflicting bindings, and backs up the affected files. Switches, choices, and text boxes wait for **Save changes**; closing or quitting saves them too. Every other button acts at once. **Hold while speaking** requires a niri build that supports native press and release bindings.
 
-When a compatible Hype Niri notch is running, it shows recording state and provides dictate, cancel, copy-last, and settings controls. The built-in capsule is available on other niri setups.
+When a compatible Hype Niri notch is running, it shows recording state and provides dictate, cancel, copy-last, and settings controls. The built-in floating bar is available on other niri setups.
 
 ### Examples
 
@@ -212,7 +212,7 @@ See the [annotated config](docs/config.toml) for all options and defaults and th
 - Setup and the app download the models and check their checksums. The app sends nothing else over the network. Recognition runs locally. The worker uses a bubblewrap network namespace when available. Check `$XDG_RUNTIME_DIR/hype-flow/backend.log` for its sandbox status.
 - The latest transcripts are stored in mode-0600 runtime files until app exit or replacement. The notch receives recording state and microphone levels over session D-Bus. Transcript text stays with Hype Flow.
 - Hype Flow marks dictated text on the clipboard as sensitive. Clipboard managers may retain copied text. After automatic paste, Hype Flow waits 3 seconds and restores the previous clipboard and, for supported editors, the primary selection unless they changed. A copied password is cleared instead of being put back. A copied picture comes back too, and files copied in a file manager come back as files, without their path as text. Copy-only delivery leaves the transcript on the clipboard.
-- When you paste a dictation, Hype Flow compares the text you had copied with your last five dictations, which it keeps in memory for this. It saves the misheard word, your correction, the word beside it when both are everyday words, a count, and the last day it was used, on this computer, even after one correction. Removed words stay on a blocked list until **Forget all**. It skips text marked as a password. Recordings made for **Single words** are never saved, pasted, or passed to your transcript hook; only the pairs you accept are kept. Turn this off under **Vocabulary → Learned words**.
+- When you paste a dictation, Hype Flow compares the text you had copied with your last five dictations, which it keeps in memory for this. It saves the misheard word, your correction, the word beside it when both are everyday words, a count, and the last day it was used, on this computer, even after one correction. Removed words stay on a blocked list until **Forget all…**. It skips text marked as a password. Recordings made for **Single words** are never saved, pasted, or passed to your transcript hook; only the pairs you accept are kept. Turn this off under **Vocabulary → Learned words**.
 - Retrying a failed or saved recording under **Advanced → Saved recordings** copies the result for review. Switch off both options under **Advanced → Saved recordings** to stop saving audio. Use **Delete…** there to remove existing recordings.
 - An optional executable at `~/.config/hype-flow/transcript-hook` receives cleaned text on standard input. Its output replaces the paste text. If it starts a background job, send the output of that job to `/dev/null`, or the paste waits for it. The file must belong to you and be writable only by you. A failure or 30-second timeout falls back to the cleaned text.
 
@@ -233,7 +233,7 @@ The app sends PCM audio to the Rust worker through anonymous pipes. It decodes c
 | Component                  | Tool                                                                                              |
 | :------------------------- | :------------------------------------------------------------------------------------------------ |
 | **Application and worker** | [Rust](https://www.rust-lang.org/)                                                                |
-| **Desktop and capsule**    | [GTK 4](https://www.gtk.org/) and [GTK4 layer shell](https://github.com/wmww/gtk4-layer-shell)    |
+| **Desktop, floating bar**  | [GTK 4](https://www.gtk.org/) and [GTK4 layer shell](https://github.com/wmww/gtk4-layer-shell)    |
 | **Capture**                | [PipeWire](https://pipewire.org/)                                                                 |
 | **Inference**              | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)                                              |
 | **Clipboard and typing**   | [wl-clipboard](https://github.com/bugaevc/wl-clipboard) and [wtype](https://github.com/atx/wtype) |

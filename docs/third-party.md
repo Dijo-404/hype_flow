@@ -137,7 +137,7 @@ Ship [dm-sans.txt](licenses/dm-sans.txt) and [montserrat.txt](licenses/montserra
 
 ## Handy and earlier Whisper backend
 
-Handy reference checkout: `4807c21a7bb9a3bf2d52578a9b541e165b6bc8b9`. The recording capsule follows `src-tauri/src/overlay.rs`: a layer-shell surface without keyboard focus or an exclusive zone. Handy's MIT license: [licenses/handy.txt](licenses/handy.txt).
+Handy reference checkout: `4807c21a7bb9a3bf2d52578a9b541e165b6bc8b9`. The floating bar follows `src-tauri/src/overlay.rs`: a layer-shell surface without keyboard focus or an exclusive zone. Handy's MIT license: [licenses/handy.txt](licenses/handy.txt).
 
 The initial prototype used OpenWhispr's whisper.cpp release `0.0.11` with full large-v3 weights. Parakeet replaces that runtime as the default. Existing model downloads are left intact, and previous default config paths migrate in memory while custom paths and preferences are preserved. The earlier whisper.cpp MIT notice is retained at [licenses/whisper-cpp.txt](licenses/whisper-cpp.txt).
 

@@ -596,11 +596,11 @@ The copies must be the same word apart from `. , ! ?`, so “C, C++, C#.” stay
 off when removing repetitions is off. A real double name in the vocabulary, such as “New York,
 New York.” said alone, is also written once.
 
-**Voice setup** in the settings window is optional and helps with words that are regularly
+**Vocabulary > Single words** in the settings window is optional and helps with words that are regularly
 misheard. The user says each vocabulary word alone three times. What the recognizer wrote
 instead is shown as a pair, and the user accepts or refuses it. An accepted pair changes a
 dictation only when it is the whole text. A form is not offered when it contains a vocabulary
-word or the left side of a “Fix a word” rule, is a spoken command, or already stands for another
+word or the left side of a rule under **Corrections**, is a spoken command, or already stands for another
 word. A form made only of the 300 most common words is offered when it was heard twice, with
 “No” as the focused answer. A word keeps at most three forms. The pairs are stored in
 `learned.json`; older files load unchanged, but an older version of the app cannot read a file
