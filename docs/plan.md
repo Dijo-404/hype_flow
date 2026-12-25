@@ -2,6 +2,9 @@
 
 Date: 2026-11-23. Branch: `migrate/rust-gtk4`.
 
+Kept as a record. [status.md](status.md) says what was done since, and
+[config.toml](config.toml) has today's defaults.
+
 This plan compares Hype Flow with 14 open-source speech projects and lists what
 to build, in order, to improve accuracy, latency and memory use. Every claim
 was checked against source code. Each effect is labelled by where its number

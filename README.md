@@ -34,7 +34,9 @@ Hype Flow is a native Linux dictation app for niri. Press a shortcut, speak, and
 
 - **Dictate without leaving your app.** The floating bar keeps focus on your text field. Click it to finish or right-click to cancel.
 - **Start at login with a light idle footprint.** On CPUs with AVX-VNNI or AVX-512 VNNI, the speech and punctuation models take about 671 MB on disk, and the grammar model about 114 MB more. The whole app peaks at about 1 GB of memory while it transcribes. On other CPUs the speech worker alone peaked at about 1.2 GB, measured without the grammar model. The worker loads during your first recording and unloads after 10 idle minutes by default. The 110M models take about 140 to 145 MB on disk, and their worker peaked at about 480 MB, also without the grammar model.
-- **Keep your preferred spellings.** Add vocabulary and exact text corrections, filter filler words, and copy the original recognition result whenever you need it.
+- **Keep your names right.** List names and unusual words, add exact corrections, or correct a name in pasted text and copy it, and Hype Flow learns it.
+- **Get clean text.** Filler words, stutters, and small grammar mistakes are fixed, and numbers become digits. You can copy the text as first heard whenever you need it.
+- **Keep talking.** Start the next dictation while the last one is still being written. Each text goes to its own window, in order.
 - **Work with longer dictation.** Capture up to five minutes. Hype Flow prefers pauses when splitting audio and decodes completed pieces while you speak. When a full stop is missing between two pieces, or at a clear pause in a long stretch without one, it adds one if a small punctuation model agrees.
 - **Choose what stays on disk.** Audio stays in memory by default. Enable history or recovery to keep recent recordings for retry.
 
@@ -293,7 +295,7 @@ Set `"window.customMenuBarAltFocus": false` in VS Code. Releasing Alt can otherw
 
 <br />
 
-Confirm that the niri config exists and that the shortcuts are free. If the error refers to native press and release bindings, set **How Dictate works** to **Press to start and stop**. If you manage your config by hand, use the [niri snippet](docs/niri.kdl).
+Confirm that the niri config exists and that the shortcuts are free. If it says that your niri cannot do **Hold while speaking**, set **How Dictate works** to **Press to start and stop**. If you manage your config by hand, use the [niri snippet](docs/niri.kdl).
 
 </details>
 

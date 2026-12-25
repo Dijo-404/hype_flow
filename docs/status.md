@@ -1,6 +1,6 @@
 # Accuracy, latency and memory implementation status
 
-Updated: 2026-12-23. This records the implementation of
+Updated: 2026-12-25. This records the implementation of
 [plan.md](plan.md) and
 [comparison.md](comparison.md). The original recommendations
 remain intact; this document distinguishes implemented code, evidence, open gates
@@ -17,7 +17,7 @@ Verification uses staged builds and isolated desktop sessions.
 | A1              | 1              | Conservative, unambiguous fuzzy matching; exact short terms; common-word list; protected addresses/paths; true-positive fixtures and false-positive regressions in Rust and Python. Fuzzy correction now defaults off; existing explicit preferences remain respected.                                   |
 | A5              | —              | Capped gain normalization before VAD, prompted by the quiet-input measurement below; the default is on.                                                                                                                                                                                                  |
 | A3 safeguards   | 11             | Generated hotword entries are capped at 100, including case variants. Boosting remains opt-in; no winning score is claimed.                                                                                                                                                                              |
-| A4              | 2              | Strip `<unk>`/known noise tags; reject punctuation-only output; write a repeated vocabulary word once when boosting is enabled. Preserve intentional doubles such as “had had”, “very very” and “no no”.                                                                                                                  |
+| A4              | 2              | Strip `<unk>`/known noise tags; reject punctuation-only output; write a repeated vocabulary word once when boosting is enabled. Preserve intentional doubles such as “had had”, “very very” and “no no”.                                                                                                 |
 | A2, M1          | 6, 11          | Configurable quiet-window cuts bound both app requests and worker decodes. Production and pinned evaluation defaults use 15 seconds; earlier exploratory runs used 20 seconds. Noncontiguous padded VAD ranges receive a 100 ms zero gap.                                                                |
 | L1              | 12             | Decode completed pieces during capture through a bounded queue using the existing worker request protocol. Keep ordered text and a final tail; preserve cancellation epochs and retain pending audio when the eager queue is full.                                                                       |
 | L2              | 15             | Opt-in modifier-release polling; unreadable keyboards retain the existing 180 ms fallback. No permission/group changes. Existing safe selection restoration and focus checks remain in place.                                                                                                            |
@@ -558,14 +558,14 @@ The first four rows replay recognizer text through the learning and cleanup code
 last two, “before” is the installed version, and the lost name came from a different
 recognizer text.
 
-| Held-out names                                    | Before | After |
-| ------------------------------------------------- | ------ | ----- |
-| Right after one correction, of 192                | 92.0   | 122.9 |
-| Right after two corrections, of 111               | 65.9   | 72.0  |
-| Ordinary clips changed, all names taught, of 136  | 0      | 0     |
-| Written sentences changed, all taught, of 12,000  | 0      | 1     |
-| Right with the name in the vocabulary, of 306     | 267    | 266   |
-| Doubled with the name in the vocabulary, of 442   | 8      | 0     |
+| Held-out names                                   | Before | After |
+| ------------------------------------------------ | ------ | ----- |
+| Right after one correction, of 192               | 92.0   | 122.9 |
+| Right after two corrections, of 111              | 65.9   | 72.0  |
+| Ordinary clips changed, all names taught, of 136 | 0      | 0     |
+| Written sentences changed, all taught, of 12,000 | 0      | 1     |
+| Right with the name in the vocabulary, of 306    | 267    | 266   |
+| Doubled with the name in the vocabulary, of 442  | 8      | 0     |
 
 On the 834 general clips Whisper errors were 1,432 and 1,431 in two runs, against 1,432
 and 1,431 for the installed version. The texts differed only where the recognizer itself
@@ -677,21 +677,21 @@ All voices below are synthetic except in part of the general clips. The clips of
 eleven rows were not used to choose the limits. The last four use British voices from a second
 speech model.
 
-| Clips                                                           | Before | After |
-| --------------------------------------------------------------- | ------ | ----- |
-| Tuning, 2,026 clips: vocabulary word right                      | 722    | 712   |
-| Tuning, 2,026 clips: vocabulary word invented                   | 43     | 33    |
-| “Claude” said, right, of 80                                     | 75     | 74    |
-| “Proceed”, “cloud” and similar: name invented, of 224           | 30     | 9     |
-| The same 224 clips, word errors                                 | 81     | 60    |
-| Held-out names, each alone in the vocabulary, right, of 306     | 267    | 266   |
-| Held-out names, 34 in the vocabulary, right, of 306             | 260    | 259   |
-| Held-out ordinary clips with an invented name, of 136           | 24     | 23    |
-| Whisper errors on the 834 general clips                         | 1,432  | 1,432 |
-| New voices, “Claude” said, right, of 264                        | 183    | 167   |
-| New voices, 18 other names, right, of 216                       | 137    | 134   |
-| New voices, ordinary clips: name invented, of 376               | 81     | 51    |
-| New voices, word errors on 712 clips with names and without     | 572    | 561   |
+| Clips                                                       | Before | After |
+| ----------------------------------------------------------- | ------ | ----- |
+| Tuning, 2,026 clips: vocabulary word right                  | 722    | 712   |
+| Tuning, 2,026 clips: vocabulary word invented               | 43     | 33    |
+| “Claude” said, right, of 80                                 | 75     | 74    |
+| “Proceed”, “cloud” and similar: name invented, of 224       | 30     | 9     |
+| The same 224 clips, word errors                             | 81     | 60    |
+| Held-out names, each alone in the vocabulary, right, of 306 | 267    | 266   |
+| Held-out names, 34 in the vocabulary, right, of 306         | 260    | 259   |
+| Held-out ordinary clips with an invented name, of 136       | 24     | 23    |
+| Whisper errors on the 834 general clips                     | 1,432  | 1,432 |
+| New voices, “Claude” said, right, of 264                    | 183    | 167   |
+| New voices, 18 other names, right, of 216                   | 137    | 134   |
+| New voices, ordinary clips: name invented, of 376           | 81     | 51    |
+| New voices, word errors on 712 clips with names and without | 572    | 561   |
 
 The gain is large only for a name like “Claude”, and it has a price: with the new voices about
 one correct “Claude” in eleven became another word, such as “cord” or “God”. No limit separates
@@ -714,13 +714,13 @@ already dropped as an echo, but “Claude Claude.” was pasted as “Claude.”
 was. When the reading without the vocabulary is empty and the average score of the reading with it,
 bonus included, is below -0.5, the piece now stays empty.
 
-| Clips, with the owner's ten vocabulary words                         | Before | After |
-| -------------------------------------------------------------------- | ------ | ----- |
-| Silence, noise, distant or near-silent speech, 2,848: name invented  | 23     | 12    |
-| The same clips: name invented by the recognizer, before the cleanup  | 46     | 12    |
-| Names said once, loud, soft or in noise, right, of 480               | 280    | 280   |
-| Names said two or three times, right, of 480                         | 239    | 237   |
-| Whisper errors on the seven regular sets, 1,039 clips                | 1,646  | 1,646 |
+| Clips, with the owner's ten vocabulary words                        | Before | After |
+| ------------------------------------------------------------------- | ------ | ----- |
+| Silence, noise, distant or near-silent speech, 2,848: name invented | 23     | 12    |
+| The same clips: name invented by the recognizer, before the cleanup | 46     | 12    |
+| Names said once, loud, soft or in noise, right, of 480              | 280    | 280   |
+| Names said two or three times, right, of 480                        | 239    | 237   |
+| Whisper errors on the seven regular sets, 1,039 clips               | 1,646  | 1,646 |
 
 Digital silence, steady noise and hum gave no name. The 12 names left come from real voices in
 the background or almost inaudible speech, where the recognizer is sure enough or also hears other
@@ -754,11 +754,11 @@ broke. `blank_penalty` from 0.2 to 1.0 traded dropped words for invented ones.
 | A8             | 9         | Exact invariance remains available and reports punctuation differences. `--word-invariance` separately checks normalized word sequences while recording exact-format differences.                                                                                                                                                                                    |
 | L2             | 15        | Tested the fallback and held-modifier behavior. Live modifier polling needs readable keyboard devices.                                                                                                                                                                                                                                                               |
 | M2, M3         | 20        | Added shorter idle unload options and checksum-pinned Parakeet 110M exports. Both use 80 features and greedy decoding. CTC was the first-run default until Unified returned.                                                                                                                                                                                         |
-| A9             | 10        | Parse word confidence and remap timestamps to source audio. A word without native duration data ends at the next token.                                                                                                                                                                                                                                              |
+| A9             | 10        | Parse word confidence and keep the lowest score of each word.                                                                                                                                                                                                                                                                                                        |
 | —              | 8, 19     | Opt-in private spool, crash recovery, failed recordings and history. Retry copies the result. Retain 20 WAVs per collection. Deletion is explicit, and recovery resumes safely after a crash during WAV promotion.                                                                                                                                                   |
 | A9             | 14, 16    | Added opt-in spoken punctuation, bounded restarts and filler capitalization. Exact whole-utterance commands preserve literal phrases within ordinary speech.                                                                                                                                                                                                         |
 | —              | 18        | Hold mode generates native press/release bindings and validates them before saving. Installed niri 26.04 rejects those bindings, so existing shortcuts stay active. Evdev support remains open. The test account has no readable evdev event devices for verification.                                                                                               |
 | A9             | 17        | Learns from corrected text that you copy, without accessibility access. Accuracy in real use has not been measured.                                                                                                                                                                                                                                                  |
-| M5, A9         | 5, 20–24  | Worker allocator trimming ships. Global allocator changes, alternative GPU/NPU engines, sherpa 2.x, LLM cleanup, personalized fine-tuning and batch decoding remain experiments. The documents condition these on evidence or label them optional.                                                                                              |
+| M5, A9         | 5, 20–24  | Worker allocator trimming ships. Global allocator changes, alternative GPU/NPU engines, sherpa 2.x, LLM cleanup, personalized fine-tuning and batch decoding remain experiments. The documents condition these on evidence or label them optional.                                                                                                                   |
 
 See [eval-results/README.md](eval-results/README.md) for repeatable commands and measurement details.
