@@ -461,7 +461,9 @@ impl AppState {
                 self.cancel();
             }
             "toggle" => {
-                if !setup::assets_ready(&self.values) || self.downloading {
+                if !self.session.capturing()
+                    && (self.downloading || !setup::assets_ready(&self.values))
+                {
                     self.show();
                     return;
                 }
