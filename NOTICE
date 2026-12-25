@@ -4,3 +4,17 @@ weights from NVIDIA Parakeet Unified EN 0.6B:
 Licensed by NVIDIA Corporation under the NVIDIA Open Model License
 
 The agreement is in docs/licenses/nvidia-open-model.txt.
+
+The optional grammar model that Hype Flow can download is proofbird/gector-bert-en, under the
+Apache License 2.0. assets/grammar.recipe.bz2, which is also compiled into the hype-flow binary,
+is derived from it. Its notice is in docs/licenses/gector-bert-en.txt.
+
+The hype-flow binary also contains:
+
+- English words from SCOWL, Copyright 2000-2018 by Kevin Atkinson and others. The terms are in
+  assets/english_words.LICENSE.
+- A common-word list, Copyright (c) 2018 Derek H, MIT License. See assets/common_words.LICENSE.
+- Code adapted from OpenWhispr, Handy and Voxtype, MIT License. See openwhispr.txt, handy.txt and
+  voxtype.txt in docs/licenses.
+
+docs/third-party.md lists everything that Hype Flow downloads, with its license.

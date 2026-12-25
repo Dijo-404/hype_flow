@@ -2,18 +2,19 @@ use crate::{
     process::{run_command, run_command_until, run_command_without_stderr},
     vocabulary::whitespace,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 use std::{
+    env,
     fs::{self, File},
-    os::fd::AsRawFd,
+    io::{BufRead, BufReader, Write},
+    os::{fd::AsRawFd, unix::net::UnixStream},
     process::Command,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
-// OpenWhispr's Linux terminal classes use Ctrl+Shift+V instead of Ctrl+V.
 const TERMINALS: &[&str] = &[
     "konsole",
     "gnome-terminal",
@@ -46,12 +47,21 @@ const TERMINALS: &[&str] = &[
     "xst",
     "stterm",
 ];
-const RESTORE_DELAY: Duration = Duration::from_millis(800);
+const RESTORE_DELAY: Duration = Duration::from_secs(3);
+const PASTE_READ: Duration = Duration::from_millis(500);
+// The address bar of Chromium and VS Code read the clipboard in the background, so an early Return overtakes the paste.
+const SUBMIT_DELAY: Duration = Duration::from_millis(150);
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(3);
+const RELEASE_MINIMUM: Duration = Duration::from_millis(50);
+const RELEASE_FALLBACK: Duration = Duration::from_millis(180);
+const MOVE_NOTICE: Duration = Duration::from_millis(500);
+const COPIED_TEXT_LIMIT: usize = 20_000;
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 struct Selection {
     generation: u64,
     pending: Option<Pending>,
+    own: Vec<u8>,
+    pasted: Option<Instant>,
 }
 
 struct Pending {
@@ -63,30 +73,56 @@ struct Pending {
 static SELECTION: Mutex<Selection> = Mutex::new(Selection {
     generation: 0,
     pending: None,
+    own: Vec::new(),
+    pasted: None,
 });
 static PRIMARY: Mutex<Selection> = Mutex::new(Selection {
     generation: 0,
     pending: None,
+    own: Vec::new(),
+    pasted: None,
 });
+static MOVED: Mutex<Option<(Value, u64, Instant)>> = Mutex::new(None);
 static RESTORERS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
 fn selection_state(primary: bool) -> &'static Mutex<Selection> {
     if primary { &PRIMARY } else { &SELECTION }
 }
 
+fn socket_focused_window() -> Option<Value> {
+    let mut stream = UnixStream::connect(env::var_os("NIRI_SOCKET")?).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    stream.write_all(b"\"FocusedWindow\"\n").ok()?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).ok()?;
+    let mut reply: Value = serde_json::from_str(&reply).ok()?;
+    Some(reply.get_mut("Ok")?.get_mut("FocusedWindow")?.take())
+}
+
 pub fn focused_window() -> Option<Value> {
-    let output = run_command(
-        Command::new("niri").args(["msg", "--json", "focused-window"]),
-        None,
-        Duration::from_secs(2),
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let window: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let window = socket_focused_window().or_else(|| {
+        let output = run_command(
+            Command::new("niri").args(["msg", "--json", "focused-window"]),
+            None,
+            Duration::from_secs(2),
+        )
+        .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        serde_json::from_slice(&output.stdout).ok()
+    })?;
     window_id(&window)?;
     Some(window)
+}
+
+pub fn window_at(pressed: Instant) -> Option<Value> {
+    let window = focused_window()?;
+    let moved = MOVED.lock().unwrap_or_else(|error| error.into_inner());
+    let before = moved.as_ref().filter(|(_, id, at)| {
+        window_id(&window) == Some(*id) && pressed.saturating_duration_since(*at) < MOVE_NOTICE
+    });
+    Some(before.map_or(window, |(before, ..)| before.clone()))
 }
 
 pub fn is_terminal(app_id: &str) -> bool {
@@ -103,7 +139,6 @@ pub fn is_terminal(app_id: &str) -> bool {
 }
 
 pub fn use_shift_insert(app_id: &str) -> bool {
-    // OpenWhispr routes VS Code/Cursor away from Ctrl+V, including their embedded chat and terminal inputs.
     matches!(
         app_id.to_ascii_lowercase().as_str(),
         "code"
@@ -130,6 +165,8 @@ fn same_focus(id: u64) -> bool {
 }
 
 fn refocus(id: u64) -> bool {
+    *MOVED.lock().unwrap_or_else(|error| error.into_inner()) =
+        focused_window().map(|before| (before, id, Instant::now()));
     let result = run_command(
         Command::new("niri").args(["msg", "action", "focus-window", "--id", &id.to_string()]),
         None,
@@ -145,9 +182,6 @@ fn refocus(id: u64) -> bool {
 fn write_clipboard(args: &[&str], data: Option<&[u8]>) -> Result<()> {
     let mut command = Command::new("wl-copy");
     command.env("CLIPBOARD_STATE", "sensitive");
-    if data.is_some() {
-        command.arg("--sensitive");
-    }
     // wl-copy keeps stderr open in the daemon that owns the clipboard.
     let output = run_command_without_stderr(command.args(args), data, CLIPBOARD_TIMEOUT)?;
     ensure!(
@@ -159,7 +193,7 @@ fn write_clipboard(args: &[&str], data: Option<&[u8]>) -> Result<()> {
 }
 
 fn copy_selection(text: &str, primary: bool) -> Result<()> {
-    let args = ["--primary", "--type", TEXT_MIME];
+    let args = ["--primary", "--sensitive", "--type", TEXT_MIME];
     write_clipboard(&args[if primary { 0 } else { 1 }..], Some(text.as_bytes()))
 }
 
@@ -173,7 +207,27 @@ pub fn copy_text(text: &str, primary: bool) -> Result<()> {
 
 enum Clipboard {
     Empty,
-    Content(String, Vec<u8>),
+    Secret,
+    Content {
+        kind: String,
+        data: Vec<u8>,
+        own: bool,
+    },
+}
+
+impl Clipboard {
+    fn copied_text(&self) -> Option<String> {
+        match self {
+            Self::Content {
+                kind,
+                data,
+                own: false,
+            } if kind.starts_with("text/plain") && data.len() <= COPIED_TEXT_LIMIT => {
+                String::from_utf8(data.clone()).ok()
+            }
+            _ => None,
+        }
+    }
 }
 
 fn read_selection(kind: &str, primary: bool) -> Option<Vec<u8>> {
@@ -190,7 +244,7 @@ fn read_selection(kind: &str, primary: bool) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
-fn previous_selection(primary: bool) -> Option<Clipboard> {
+fn previous_selection(primary: bool, own: &[u8]) -> Option<Clipboard> {
     let mut command = Command::new("wl-paste");
     if primary {
         command.arg("--primary");
@@ -206,15 +260,28 @@ fn previous_selection(primary: bool) -> Option<Clipboard> {
             .then_some(Clipboard::Empty);
     }
     let names = std::str::from_utf8(&listing.stdout).ok()?;
+    let mut names = names.split_whitespace();
+    let secret = names
+        .clone()
+        .any(|name| name == "x-kde-passwordManagerHint");
     let Some(kind) = names
-        .split_whitespace()
-        .find(|name| name.starts_with("text/plain"))
-        .or_else(|| names.split_whitespace().next())
+        .clone()
+        .find(|name| *name == "x-special/gnome-copied-files")
+        .or_else(|| names.clone().find(|name| name.starts_with("text/plain")))
+        .or_else(|| names.clone().find(|name| name.starts_with("image/")))
+        .or_else(|| names.next())
     else {
         return Some(Clipboard::Empty);
     };
     let data = read_selection(kind, primary)?;
-    Some(Clipboard::Content(kind.to_owned(), data))
+    if secret && data != own {
+        return Some(Clipboard::Secret);
+    }
+    Some(Clipboard::Content {
+        kind: kind.to_owned(),
+        data,
+        own: secret,
+    })
 }
 
 fn still_selected(transcript: &str, primary: bool) -> bool {
@@ -233,11 +300,12 @@ fn replace_selection(
             .as_ref()
             .is_some_and(|pending| still_selected(&pending.transcript, primary));
     let previous = if preserve && !inherited {
-        previous_selection(primary)
+        previous_selection(primary, &selection.own)
     } else {
         None
     };
     copy_selection(text, primary)?;
+    selection.own = text.into();
     let previous = if inherited {
         selection.pending.take().map(|pending| pending.original)
     } else {
@@ -254,6 +322,7 @@ fn restore_after_paste(
     selection: &mut Selection,
     primary: bool,
 ) {
+    selection.pasted = Some(Instant::now());
     let Some(previous) = previous else { return };
     let generation = selection.generation;
     selection.pending = Some(Pending {
@@ -278,13 +347,23 @@ fn restore_after_paste(
             return;
         }
         let _ = match pending.original {
-            Clipboard::Empty => {
+            Clipboard::Empty | Clipboard::Secret => {
                 let args = ["--primary", "--clear"];
                 write_clipboard(&args[if primary { 0 } else { 1 }..], None)
             }
-            Clipboard::Content(kind, data) => {
-                let args = ["--primary", "--type", &kind];
-                write_clipboard(&args[if primary { 0 } else { 1 }..], Some(&data))
+            Clipboard::Content { kind, data, own } => {
+                let mut args = vec!["--type", &kind];
+                if own {
+                    args.insert(0, "--sensitive");
+                }
+                if primary {
+                    args.insert(0, "--primary");
+                }
+                let written = write_clipboard(&args, Some(&data));
+                if own {
+                    selection.own = data;
+                }
+                written
             }
         };
     });
@@ -330,7 +409,6 @@ fn keyboard_devices() -> Option<Vec<File>> {
         if !entry.file_name().to_str()?.starts_with("event") {
             continue;
         }
-        // An unreadable device may be the active keyboard; retain the fixed wait.
         let device = File::open(entry.path()).ok()?;
         let mut supported = [0u8; KEY_BITMAP_BYTES];
         // Linux EVIOCGBIT(EV_KEY, 96), read capabilities without consuming events.
@@ -374,15 +452,21 @@ fn modifiers_down(keyboards: &[File]) -> Option<bool> {
 
 fn wait_release(
     probe: impl Fn() -> Option<bool>,
+    paused: &impl Fn() -> bool,
     cancelled: &impl Fn() -> bool,
-    minimum: Duration,
+    mut minimum: Duration,
     maximum: Duration,
-    fallback: Duration,
+    mut fallback: Duration,
 ) -> Result<()> {
-    let started = Instant::now();
+    let mut started = Instant::now();
     let mut readable = true;
     loop {
         ensure!(!cancelled(), "Clipboard delivery cancelled");
+        if paused() {
+            (started, minimum, fallback) = (Instant::now(), RELEASE_MINIMUM, RELEASE_FALLBACK);
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
         let held = if readable { probe() } else { None };
         readable &= held.is_some();
         let elapsed = started.elapsed();
@@ -401,30 +485,21 @@ fn wait_release(
 fn wait_for_modifiers(
     enabled: bool,
     stopped: Instant,
+    paused: &impl Fn() -> bool,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     let keyboards = enabled.then(keyboard_devices).flatten();
     wait_release(
         || keyboards.as_deref().and_then(modifiers_down),
+        paused,
         cancelled,
-        Duration::from_millis(50),
+        RELEASE_MINIMUM.saturating_sub(stopped.elapsed()),
         Duration::from_millis(1500),
-        // The shortcut was pressed before decoding, so its keys have had that time to lift.
-        Duration::from_millis(180).saturating_sub(stopped.elapsed()),
+        RELEASE_FALLBACK.saturating_sub(stopped.elapsed()),
     )
 }
 
 pub fn deliver(
-    text: &str,
-    target: Option<&Value>,
-    paste: bool,
-    trailing_space: bool,
-    press_enter: bool,
-) -> Result<String> {
-    deliver_until(text, target, paste, trailing_space, press_enter, || false)
-}
-
-pub fn deliver_until(
     text: &str,
     target: Option<&Value>,
     paste: bool,
@@ -440,6 +515,8 @@ pub fn deliver_until(
         press_enter,
         false,
         Instant::now(),
+        &mut None,
+        || false,
         cancelled,
     )
 }
@@ -453,6 +530,8 @@ pub fn deliver_guarded_until(
     press_enter: bool,
     modifier_release_guard: bool,
     stopped: Instant,
+    copied: &mut Option<String>,
+    paused: impl Fn() -> bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<String> {
     ensure!(!cancelled(), "Clipboard delivery cancelled");
@@ -461,39 +540,60 @@ pub fn deliver_guarded_until(
         transcript.push(' ');
     }
     let mut selection = SELECTION.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(pasted) = selection.pasted {
+        thread::sleep(PASTE_READ.saturating_sub(pasted.elapsed()));
+    }
     ensure!(!cancelled(), "Clipboard delivery cancelled");
     let previous = replace_selection(&transcript, false, paste, &mut selection)?;
+    *copied = previous.as_ref().and_then(Clipboard::copied_text);
     if !paste {
         copy_text(&transcript, true)?;
         return Ok("Copied".to_owned());
     }
-    // The compositor must release the shortcut modifiers before synthesized keys.
-    wait_for_modifiers(modifier_release_guard, stopped, &cancelled)?;
-    ensure!(!cancelled(), "Clipboard delivery cancelled");
+    let settle = || wait_for_modifiers(modifier_release_guard, stopped, &paused, &cancelled);
+    let waited = settle();
+    if cancelled() {
+        restore_after_paste(previous, transcript, &mut selection, false);
+        bail!("Clipboard delivery cancelled");
+    }
+    waited?;
     let id = target.and_then(window_id);
-    // Check selections, then focus once before typing; Shift+Insert checks after setting primary.
-    let focused = || id.is_some_and(|id| same_focus(id) || refocus(id));
     let app_id = target
         .and_then(|window| window.get("app_id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
     let terminal = is_terminal(app_id);
     let shift_insert = use_shift_insert(app_id);
-    if !shift_insert && !still_selected(&transcript, false) {
+    let focused = || {
+        id.is_some_and(|id| {
+            loop {
+                let there = same_focus(id) || !paused() && refocus(id);
+                if !paused() {
+                    return there;
+                }
+                if settle().is_err() || !still_selected(&transcript, shift_insert) {
+                    return false;
+                }
+            }
+        })
+    };
+    let unpasted = || {
+        if still_selected(&transcript, false) {
+            "Copied · paste it where you need it".to_owned()
+        } else {
+            "Not pasted · copy it in Hype Flow under General".to_owned()
+        }
+    };
+    if !shift_insert && !(still_selected(&transcript, false) && focused()) {
         copy_text(&transcript, true)?;
-        return Ok("Copied · clipboard changed".to_owned());
-    }
-    if !shift_insert && !focused() {
-        copy_text(&transcript, true)?;
-        return Ok("Copied · focus changed".to_owned());
+        return Ok(unpasted());
     }
     ensure!(!cancelled(), "Clipboard delivery cancelled");
     if shift_insert {
         let mut primary = PRIMARY.lock().unwrap_or_else(|error| error.into_inner());
         let previous_primary = replace_selection(&transcript, true, true, &mut primary)?;
-        // Skip the primary restore so the transcript stays recoverable there.
         if !still_selected(&transcript, false) {
-            return Ok("Copied · clipboard changed".to_owned());
+            return Ok("Not pasted · copy it in Hype Flow under General".to_owned());
         }
         let pasted: Result<bool> = (|| {
             ensure!(!cancelled(), "Clipboard delivery cancelled");
@@ -505,7 +605,7 @@ pub fn deliver_guarded_until(
         })();
         restore_after_paste(previous_primary, transcript.clone(), &mut primary, true);
         if !pasted? {
-            return Ok("Copied · paste target changed".to_owned());
+            return Ok(unpasted());
         }
     } else if terminal {
         type_keys(
@@ -520,14 +620,12 @@ pub fn deliver_guarded_until(
             &cancelled,
         )?;
     }
-    // The original clipboard could not be read, so the transcript replaces it.
-    let unsaved = previous.is_none();
+    let unsaved = matches!(previous, None | Some(Clipboard::Secret));
     restore_after_paste(previous, transcript, &mut selection, false);
     let submitted = if press_enter && !terminal {
-        thread::sleep(Duration::from_millis(50));
-        if !cancelled() && id.is_some_and(same_focus) && !cancelled() {
-            type_keys(&["-k", "Return"], &cancelled)?;
-            true
+        thread::sleep(SUBMIT_DELAY);
+        if settle().is_ok() && id.is_some_and(same_focus) && !cancelled() {
+            type_keys(&["-k", "Return"], &cancelled).is_ok()
         } else {
             false
         }
@@ -540,7 +638,7 @@ pub fn deliver_guarded_until(
         "Pasted"
     };
     Ok(if unsaved {
-        format!("{message} · clipboard not restored")
+        format!("{message} · replaced what you had copied")
     } else {
         message.to_owned()
     })
@@ -565,9 +663,39 @@ mod modifier_tests {
     #[test]
     fn modifier_wait_requires_release_and_honors_cancellation() {
         let timeout = Duration::from_millis(25);
-        assert!(wait_release(|| Some(true), &|| false, Duration::ZERO, timeout, timeout).is_err());
-        assert!(wait_release(|| Some(false), &|| true, Duration::ZERO, timeout, timeout).is_err());
-        assert!(wait_release(|| Some(false), &|| false, Duration::ZERO, timeout, timeout).is_ok());
+        assert!(
+            wait_release(
+                || Some(true),
+                &|| false,
+                &|| false,
+                Duration::ZERO,
+                timeout,
+                timeout
+            )
+            .is_err()
+        );
+        assert!(
+            wait_release(
+                || Some(false),
+                &|| false,
+                &|| true,
+                Duration::ZERO,
+                timeout,
+                timeout
+            )
+            .is_err()
+        );
+        assert!(
+            wait_release(
+                || Some(false),
+                &|| false,
+                &|| false,
+                Duration::ZERO,
+                timeout,
+                timeout
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -576,6 +704,7 @@ mod modifier_tests {
         let fallback = Duration::from_millis(15);
         wait_release(
             || None,
+            &|| false,
             &|| false,
             Duration::ZERO,
             Duration::from_secs(1),
@@ -586,10 +715,23 @@ mod modifier_tests {
     }
 
     #[test]
+    fn a_paused_paste_waits_for_the_key_release_however_long_it_takes() {
+        let started = Instant::now();
+        let paused = || started.elapsed() < Duration::from_millis(100);
+        let probe = || {
+            assert!(!paused());
+            Some(false)
+        };
+        let timeout = Duration::from_millis(80);
+        wait_release(probe, &paused, &|| false, Duration::ZERO, timeout, timeout).unwrap();
+        assert!(!paused());
+    }
+
+    #[test]
     fn fallback_wait_counts_from_the_stop_shortcut() {
         let started = Instant::now();
         let stopped = started.checked_sub(Duration::from_secs(1)).unwrap();
-        wait_for_modifiers(false, stopped, &|| false).unwrap();
+        wait_for_modifiers(false, stopped, &|| false, &|| false).unwrap();
         assert!(started.elapsed() < Duration::from_millis(180));
     }
 }

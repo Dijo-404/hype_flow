@@ -1,7 +1,32 @@
 # Hype Flow compared with open-source dictation and ASR projects
 
+## Today, next to Wispr Flow
+
+Checked on 2026-12-24. The Wispr Flow column repeats
+what its own pages say. We did not run Wispr Flow, so accuracy, delay and its memory
+use are not compared.
+
+|                           | Hype Flow                                                                                                                 | Wispr Flow                                                                                                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where speech is processed | On your computer. The speech worker has no network when bubblewrap is available                                           | "Transcription always occurs on the cloud" ([data controls](https://wisprflow.ai/data-controls))                                                                                                        |
+| Without internet          | Works after the models are downloaded                                                                                     | "transcription requires an internet connection" ([what is Flow](https://docs.wisprflow.ai/articles/2772472373-what-is-flow))                                                                            |
+| Systems                   | Linux x86_64 with niri                                                                                                    | Mac, Windows, Linux x86_64, iPhone, iPad and Android ([requirements](https://docs.wisprflow.ai/articles/1036674442-supported-devices-and-system-requirements), [pricing](https://wisprflow.ai/pricing)) |
+| Shortcut in niri          | Setup adds it to your niri config                                                                                         | You add the command to your compositor config ([Linux guide](https://docs.wisprflow.ai/articles/6478598909-using-flow-with-linux-wsl-and-terminal-applications))                                        |
+| Languages                 | English                                                                                                                   | More than 100 ([what is Flow](https://docs.wisprflow.ai/articles/2772472373-what-is-flow))                                                                                                              |
+| Text cleanup              | Filler words, repeated words, small grammar mistakes, numbers as digits. False starts and spoken punctuation are optional | Filler words, punctuation and spoken self-corrections ([what is Flow](https://docs.wisprflow.ai/articles/2772472373-what-is-flow))                                                                      |
+| Price                     | Free, MIT License                                                                                                         | Free plan with limited words per week. Pro costs $15 a month, or $12 when billed yearly ([pricing](https://wisprflow.ai/pricing))                                                                       |
+| First download            | About 1 GB, mostly models                                                                                                 | About 320 MB on Linux ([requirements](https://docs.wisprflow.ai/articles/1036674442-supported-devices-and-system-requirements))                                                                         |
+| Memory                    | About 1 GB at the peak on CPUs with AVX-VNNI or AVX-512 VNNI ([status](status.md#grammar-fixes))                          | No Linux figure on its requirements page                                                                                                                                                                |
+
+## About the report below
+
 Date: 2026-11-23. Branch: `migrate/rust-gtk4` (commit `9f647ec`).
-References: the clones in `/home/dj/tmp-whisper`.
+References: local clones of the projects named below.
+
+Sections 1 to 11 describe that commit and are kept as a record. Many findings have been
+acted on since: fuzzy matching is off by default, silence returns no text, pieces are
+decoded while you speak, and history, number formatting and learned words exist.
+[status.md](status.md) says what was done. [config.toml](config.toml) has today's defaults.
 
 This report compares Hype Flow with sixteen reference projects. It lists what
 Hype Flow already matches, the defects found while comparing, and a ranked list
@@ -11,7 +36,7 @@ privacy-preserving; cloud features were excluded.
 ## Contents
 
 1. [Method and evidence levels](#1-method-and-evidence-levels)
-2. [Hype Flow baseline](#2-hype-flow-baseline)
+2. [Hype Flow baseline](#2-hype-flow-baseline-before-the-accuracy-and-memory-work)
 3. [Summary](#3-summary)
 4. [Defects and gaps found in Hype Flow](#4-defects-and-gaps-found-in-hype-flow)
 5. [Where Hype Flow already matches or leads](#5-where-hype-flow-already-matches-or-leads)
@@ -235,7 +260,7 @@ Handy's comments report retained memory falling from about 15 MB to 0.5 MB per
 | Worker isolation            | Separate process, `bwrap --unshare-net --unshare-pid`                                                                                 | Handy and Voxtype also isolate workers; none deny network as strictly                              |
 | Control IPC                 | GApplication D-Bus actions from niri binds                                                                                            | Cleaner than Voxtype's SIGUSR plus override files and Sussurro's socket                            |
 | Vocabulary on sherpa models | Hotwords plus beam search                                                                                                             | Sayso and Vocalinux ignore the dictionary on sherpa models                                         |
-| Punctuation and case        | Parakeet emits `, . ? !` and capitals (106 capitalised tokens)                                                                        | No punctuation model needed; Voxtype uses one only for CTC engines                                 |
+| Punctuation and case        | Parakeet emits `, . ? !` and capitals (106 capitalised tokens)                                                                        | A small punctuation model only adds stops missing between pieces or at clear pauses                |
 | Noise suppression           | GTCRN                                                                                                                                 | Same as Voxtype `enhance.rs`                                                                       |
 | Idle unload                 | Configurable minutes                                                                                                                  | Equal to Handy and Vocalinux keepalive                                                             |
 | Hotword sanitising          | Drops words starting with `:`                                                                                                         | Equal to OpenWhispr. The 100-word cap and case-insensitive dedupe are not yet present              |
@@ -570,7 +595,7 @@ the 624 MB model. Beam search only.
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Whisper hallucination thresholds (`no_speech_thold`, `logprob_thold`, `entropy_thold`, compression ratio, temperature fallback), initial prompts, `[BLANK_AUDIO]` and vocabulary-echo filters | Specific to autoregressive Whisper; Parakeet transducers have no prompt                                                                                                                                         |
 | True streaming Parakeet Unified (`online-recognizer-transducer-nemo-parakeet-unified-impl.h`)                                                                                                 | Each chunk re-encodes about 70 left-context frames (5.6 s). With the 1120 ms preset that is about 12× offline compute (estimate). Greedy only, so hotwords are lost. Needs a separate ~630 MB streaming package |
-| sherpa punctuation models (`ct_transformer`, `cnn_bilstm`)                                                                                                                                    | Parakeet already emits punctuation and case                                                                                                                                                                     |
+| sherpa punctuation models over the whole text                                                                                                                                                 | Parakeet already emits punctuation and case                                                                                                                                                                     |
 | sherpa `rule_fsts` for English ITN                                                                                                                                                            | Only `itn_zh_number.fst` ships; compiling NeMo grammars for sherpa is unverified                                                                                                                                |
 | Homophone replacer                                                                                                                                                                            | Chinese only; ASCII words pass through (`homophone-replacer.cc:170-180`)                                                                                                                                        |
 | LM shallow fusion, `temperature`                                                                                                                                                              | Not used by the NeMo transducer path                                                                                                                                                                            |
@@ -908,15 +933,16 @@ leading-silence, interior-pause, and long-form behavior.
 ### Remaining work
 
 - **5, 9–12, 15.** Repeat the exploratory decoder, VAD and memory comparisons
-  on the default CTC model. Measure runtime toggles one at a time, compare the
+  on the default Unified model. Measure runtime toggles one at a time, compare the
   Silero exports, and validate confidence thresholds on models that provide
   token probabilities. Test live capture underruns and stop-to-paste latency
   in VS Code, a terminal, and a browser. Check for stop-cue leakage while the
   speakers and microphone are active.
-- **17, 18.** Edit learning still needs reliable AT-SPI text access. The
+- **17, 18.** Hype Flow now learns from corrected text that you copy, without
+  AT-SPI. Watching edits in the text field itself still needs it. The
   installed niri 26.04 rejects press/release bindings, and this account has
   no readable evdev devices for verifying a hold-to-talk fallback.
-- **20–24.** The 110M TDT and CTC profiles ship, with CTC selected by default.
+- **20–24.** The 110M TDT and CTC profiles ship as options; Unified is the default.
   Additional engines such as Bark int4 and OpenVINO remain research. A sherpa
   upgrade still needs matching C bindings and a paired evaluation. Local LLM
   cleanup, batch decoding, and per-stream hotwords remain optional.

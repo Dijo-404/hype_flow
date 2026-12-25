@@ -62,7 +62,6 @@ def process_tree_memory(root_pid):
         try:
             status = (proc / "smaps_rollup").read_text()
         except (FileNotFoundError, ProcessLookupError):
-            # Short-lived helper processes may exit before the sample is available.
             continue
         try:
             executable = Path(os.readlink(proc / "exe")).name

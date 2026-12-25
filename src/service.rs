@@ -1,5 +1,3 @@
-//! Runs the installed app as one systemd user service, so every helper shares its group.
-
 use crate::process::run_command;
 use std::{
     env,
@@ -9,7 +7,6 @@ use std::{
 };
 
 const UNIT: &str = "HypeFlow.service";
-/// Set by the unit, so the service itself does not try to start the service again.
 const INSIDE: &str = "HYPE_FLOW_SERVICE";
 
 pub fn inside() -> bool {
@@ -23,7 +20,6 @@ fn unit_path() -> PathBuf {
         .join(UNIT)
 }
 
-/// Development builds and other prefixes must not start the installed app.
 fn unit_runs(unit: &str, executable: &Path) -> bool {
     executable.to_str().is_some_and(|executable| {
         unit.lines()
@@ -31,8 +27,6 @@ fn unit_runs(unit: &str, executable: &Path) -> bool {
     })
 }
 
-/// Start the service when it is not running. The caller then forwards its command to it.
-/// Without systemd or the unit, the caller becomes the app, as before.
 pub fn start() {
     if inside() {
         return;

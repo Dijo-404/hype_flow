@@ -23,7 +23,6 @@ pub fn casefold(text: &str) -> String {
     for character in text.chars() {
         let mut folded = character.case_fold();
         let first = folded.next().unwrap();
-        // The crate uses Unicode 9. Newer mappings lowercase, except Cherokee folds to uppercase.
         if first == character
             && folded.clone().next().is_none()
             && !matches!(character, '\u{13a0}'..='\u{13f5}')
@@ -72,13 +71,15 @@ pub fn terms(value: &str) -> Result<Vec<String>> {
         }
         ensure!(
             item.chars().count() <= 80 && !item.bytes().any(|byte| byte < 32),
-            "Each word or phrase must be at most 80 characters without control characters",
+            "“{}…” is too long. Use at most 80 letters and no special characters.",
+            item.chars().take(20).collect::<String>()
         );
         result.push(item);
     }
     ensure!(
         result.len() <= 100,
-        "Use at most 100 words or phrases per list"
+        "Use at most 100 words. You have {}.",
+        result.len()
     );
     Ok(result)
 }
@@ -98,7 +99,7 @@ pub fn hotwords(value: &str) -> Result<String> {
     for term in terms(value)? {
         ensure!(
             !term.split(' ').any(|word| word.starts_with(':')),
-            "Vocabulary words cannot begin with a colon"
+            "A word cannot begin with a colon."
         );
         let lowercase = term.to_lowercase();
         let uppercase = uppercase_first(&term);

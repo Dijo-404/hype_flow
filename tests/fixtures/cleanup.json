@@ -49,6 +49,7 @@
   {
     "input": "Um, open ai and the the thing.",
     "settings": {
+      "remove_repetitions": false,
       "auto_correct": false,
       "filter_words": false,
       "corrections": "open ai => OpenAI"
@@ -152,7 +153,11 @@
   },
   {
     "input": "φͅfoo fooͅ foo_1 foo² foo١ foo–bar foo-bar",
-    "settings": { "corrections": "foo => replaced", "fuzzy_vocabulary": false },
+    "settings": {
+      "remove_repetitions": false,
+      "corrections": "foo => replaced",
+      "fuzzy_vocabulary": false
+    },
     "output": "φͅreplaced replacedͅ foo_1 foo² foo١ replaced–bar foo-bar"
   },
   {
@@ -166,6 +171,7 @@
   {
     "input": "ᲛᲔ მე, Ꭰ ꭰ",
     "settings": {
+      "remove_repetitions": false,
       "corrections": "მე => Georgian\nᎠ => Cherokee",
       "fuzzy_vocabulary": false
     },
@@ -207,7 +213,7 @@
       "prompt": "OpenAI, Postgres, Sinead",
       "vocabulary_boosting": true
     },
-    "output": ""
+    "output": "OpenAI Postgres Sinead"
   },
   {
     "input": "OpenAI Postgres Sinead",
@@ -240,7 +246,7 @@
   {
     "input": "OpenAI OpenAI OpenAI",
     "settings": { "prompt": "OpenAI", "vocabulary_boosting": true },
-    "output": ""
+    "output": "OpenAI"
   },
   {
     "input": "no no no",
@@ -273,17 +279,17 @@
   {
     "input": "It took two to three hours. It costs between five and ten dollars.",
     "settings": { "format_numbers": true },
-    "output": "It took two to three hours. It costs between five and ten dollars."
+    "output": "It took 2 to 3 hours. It costs between $5 and $10."
   },
   {
     "input": "It costs five or ten dollars, between five and ten minutes.",
     "settings": { "format_numbers": true },
-    "output": "It costs five or ten dollars, between five and ten minutes."
+    "output": "It costs $5 or $10, between 5 and 10 minutes."
   },
   {
     "input": "Meet at three thirty. I need five or six minutes. I'll be there in two or three days.",
     "settings": { "format_numbers": true },
-    "output": "Meet at three thirty. I need five or six minutes. I'll be there in two or three days."
+    "output": "Meet at three thirty. I need 5 or 6 minutes. I'll be there in 2 or 3 days."
   },
   {
     "input": "It was twenty twenty dollars.",
@@ -312,12 +318,12 @@
   },
   {
     "input": "call five five five one two one two, the code is 7 7 3, bye bye",
-    "settings": { "remove_repetitions": true },
+    "settings": { "format_numbers": false, "remove_repetitions": true },
     "output": "call five five five one two one two, the code is 7 7 3, bye bye"
   },
   {
     "input": "call nine one one, the code is 7 7 3, bye bye",
-    "settings": { "remove_restarts": true },
+    "settings": { "format_numbers": false, "remove_restarts": true },
     "output": "call nine one one, the code is 7 7 3, bye bye"
   },
   {
@@ -374,5 +380,164 @@
     "input": "say hı now",
     "settings": { "corrections": "hi => hello" },
     "output": "say hı now"
+  },
+  {
+    "input": "ask Claude question mark",
+    "settings": {
+      "prompt": "Claude",
+      "fuzzy_vocabulary": true,
+      "spoken_commands": true
+    },
+    "output": "Ask Claude?"
+  },
+  {
+    "input": "call AT & T today",
+    "settings": { "prompt": "AT&T", "fuzzy_vocabulary": true },
+    "output": "call AT&T today"
+  },
+  {
+    "input": "He came to a full stop and pressed the colon key comma then Plan A comma done",
+    "settings": { "spoken_commands": true },
+    "output": "He came to a full stop and pressed the colon key, then Plan A, done"
+  },
+  {
+    "input": "what am I missing question mark a missing comma",
+    "settings": { "spoken_commands": true },
+    "output": "What am I missing? A missing comma"
+  },
+  {
+    "input": "the plan is simple colon key points are below",
+    "settings": { "spoken_commands": true },
+    "output": "The plan is simple: key points are below"
+  },
+  {
+    "input": "bring apples comma oranges etc full stop then we go home",
+    "settings": { "spoken_commands": true },
+    "output": "Bring apples, oranges etc. Then we go home"
+  },
+  {
+    "input": "I left after the match. Full stop do not wait. Exclamation mark come at six p.m. comma or later, comma if you like. Full stop. He is ill. Colon cancer",
+    "settings": { "spoken_commands": true, "format_numbers": false },
+    "output": "I left after the match. Do not wait! Come at six p.m., or later, if you like. He is ill. Colon cancer"
+  },
+  {
+    "input": "Claude & Vercel are good",
+    "settings": { "prompt": "Claude, Vercel", "fuzzy_vocabulary": true },
+    "output": "Claude & Vercel are good"
+  },
+  {
+    "input": "Claude's answer beat Vercel's docs.",
+    "settings": { "prompt": "Claude, Vercel", "fuzzy_vocabulary": true },
+    "output": "Claude's answer beat Vercel's docs."
+  },
+  {
+    "input": "It's called a prison.",
+    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
+    "output": "It's called a prison."
+  },
+  {
+    "input": "The cars collide near Cloude",
+    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
+    "output": "The cars collide near Claude"
+  },
+  {
+    "input": "at five thirty pm we left the house",
+    "settings": { "spoken_commands": true, "format_numbers": true },
+    "output": "At 5:30 p.m. we left the house"
+  },
+  {
+    "input": "We saw Duran Duran play, knock knock, and and I I left. He said Okay okay fine",
+    "settings": { "remove_repetitions": true },
+    "output": "We saw Duran Duran play, knock knock, and I left. He said Okay fine"
+  },
+  {
+    "input": "It will it will be in the in the box, and I think I think all the all the m missing keys are easy to l lose. When I when I ask, they they can they can say do you do you know a lot of a lot of th th the names, but m m my list is short.",
+    "settings": { "remove_repetitions": true },
+    "output": "It will be in the box, and I think all the missing keys are easy to lose. When I ask, they can say do you know a lot of the names, but my list is short."
+  },
+  {
+    "input": "What it is it is. If I can I can help. The thing about it is it is slow. He goes from time to time to the gym, on and on and on. We have to have to call a spade a spade. I know I know. A friend of a friend of mine has plan B because it's in the, in the box. You and I and I alone. Press the C compiler key n number of times, then find the k key and the d dimensions on a 5 m measuring tape. The value of m must be positive and vitamin b boosts energy. I don't know what time it is it is dark outside. No matter how sure I am I am not going. That is the way it is it is not my fault. These are the shoes they have They have to clean them.",
+    "settings": { "remove_repetitions": true },
+    "output": "What it is it is. If I can I can help. The thing about it is it is slow. He goes from time to time to the gym, on and on and on. We have to have to call a spade a spade. I know I know. A friend of a friend of mine has plan B because it's in the, in the box. You and I and I alone. Press the C compiler key n number of times, then find the k key and the d dimensions on a 5 m measuring tape. The value of m must be positive and vitamin b boosts energy. I don't know what time it is it is dark outside. No matter how sure I am I am not going. That is the way it is it is not my fault. These are the shoes they have They have to clean them."
+  },
+  {
+    "input": "the nineteen nineties, the forty niners and a zero day exploit took zero days",
+    "settings": { "format_numbers": true },
+    "output": "the nineteen nineties, the forty niners and a zero day exploit took 0 days"
+  },
+  {
+    "input": "I think so. Um. Let me check.",
+    "settings": {},
+    "output": "I think so. Let me check."
+  },
+  {
+    "input": "It is on the second floor um. So it is quiet.",
+    "settings": {},
+    "output": "It is on the second floor. So it is quiet."
+  },
+  {
+    "input": "Um. Let me check.",
+    "settings": {},
+    "output": "Let me check."
+  },
+  {
+    "input": "I called a friend. We moved to the cloud a year ago.",
+    "settings": { "prompt": "Claude", "fuzzy_vocabulary": true },
+    "output": "I called a friend. We moved to the cloud a year ago."
+  },
+  {
+    "input": "About fifteen, uh, twenty files changed.",
+    "settings": {},
+    "output": "About fifteen twenty files changed."
+  },
+  {
+    "input": "In nineteen, uh, ninety nine we met at nine, um, thirty p.m. Call five five five, uh, one two one two.",
+    "settings": {},
+    "output": "In 1999 we met at 9:30 p.m. Call 5551212."
+  },
+  {
+    "input": "It costs twenty, um, five.",
+    "settings": {},
+    "output": "It costs 25."
+  },
+  {
+    "input": "We can go. Um? Let me check.",
+    "settings": {},
+    "output": "We can go. Let me check."
+  },
+  {
+    "input": "We can go. Uh! Did he say 5 p.m.? Um, really?!",
+    "settings": {},
+    "output": "We can go. Did he say 5 p.m.? really?!"
+  },
+  {
+    "input": "What are are you doing? How do do I open it? The thing is is broken.",
+    "settings": { "remove_repetitions": true },
+    "output": "What are you doing? How do I open it? The thing is broken."
+  },
+  {
+    "input": "We met Seventy Six and twenty five others.",
+    "settings": { "prompt": "Seventy Six" },
+    "output": "We met Seventy Six and 25 others."
+  },
+  {
+    "input": "In nineteen seventy six it cost one hundred and seventy six dollars.",
+    "settings": { "prompt": "Seventy Six" },
+    "output": "In 1976 it cost $176."
+  },
+  {
+    "input": "We have one drive and twenty one drive bays.",
+    "settings": { "corrections": "one drive => OneDrive" },
+    "output": "We have OneDrive and 21 drive bays."
+  },
+  {
+    "input": "We want ten x growth and twenty twenty cricket in ten days.",
+    "settings": { "corrections": "ten x => 10x\ntwenty twenty => Twenty20" },
+    "output": "We want 10x growth and Twenty20 cricket in 10 days."
+  },
+  {
+    "input": "My colon hurts. A comma B comma and C. Pick plan A comma then go.",
+    "settings": { "spoken_commands": true },
+    "output": "My colon hurts. A, B, and C. Pick plan A, then go."
   }
 ]

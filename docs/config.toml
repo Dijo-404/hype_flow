@@ -4,10 +4,14 @@ model_variant = "unified"  # or "low-memory" (TDT) or "parakeet-ctc"; next downl
 # These models support English. "auto" is accepted for old configurations.
 input_target = "auto"
 paste = true
+trailing_space = false  # adds a space after each dictation
+press_enter = false  # after pasting; not in terminal apps, but also in VS Code's terminal; needs paste = true
+sounds = true  # at start and stop
+pause_media = true  # music and videos continue when you finish
 # Opt-in modifier polling on already-readable Linux keyboard devices.
 # Wait 50–1500 ms for release; unreadable keyboards retain the 180 ms wait.
 modifier_release_guard = false
-threads = 4
+threads = 4  # default: 4, or the number of processors if that is lower
 dictation_shortcut = "Alt+Space"
 dictation_mode = "toggle"  # "hold" requires native niri press/release bindings
 cancel_shortcut = "Mod+Ctrl+Escape"
@@ -27,6 +31,14 @@ boost_score = 1.5
 fuzzy_vocabulary = false
 fuzzy_tolerance = 0.18
 
+# Learn a word after you correct it in pasted text and copy the result. The next
+# dictation compares that copy with the last five dictations, kept only in memory.
+# One correction starts the automatic replacement, or two when every misheard word
+# is an everyday word, as in "sales force" or "grammar collection".
+# Needs paste = true.
+# Learned replacements follow auto_correct and run after the rules below.
+learn_words = true
+
 # Literal whole-word/phrase substitutions only; no guessed grammar or spelling.
 auto_correct = true
 corrections = ""
@@ -37,10 +49,11 @@ corrections = ""
 
 filter_words = true
 blocked_words = "um, uh, erm, umm, uhh"
-# Optional adjacent repeated-word removal.
+# Optional removal of adjacent repeated words, of repeated small-word phrases
+# ("it will it will be"), and of cut-off starts ("th the").
 # Legitimate doubles (had, that, very, no, yes, ha, so) remain unchanged.
-remove_repetitions = false
-# General > Copy original recovers recognition before text cleanup.
+remove_repetitions = true
+# General > Last dictation > As first heard recovers recognition before text cleanup.
 
 # Advanced evaluation controls. Defaults stay unchanged until corpus measurements
 # establish a better accuracy/latency trade-off. Beam paths apply only to boosting.
@@ -48,12 +61,13 @@ blank_penalty = 0.0  # range 0–2
 max_active_paths = 4  # range 1–16
 vad_threshold = 0.3  # range 0.1–0.9
 vad_min_silence = 0.45  # seconds, range 0.1–2
-max_piece_seconds = 15  # range 5–60; bounded quiet-window cuts also apply without VAD
+max_piece_seconds = 15  # range 5–30; bounded quiet-window cuts also apply without VAD
 cut_silence = true
 noise_suppression = false  # Raised word errors on noisy speech in every test so far
 
 # Closed pieces decode while recording. Audio leaves the capture buffer once
 # queued; cancellation stops inference and discards the pending pieces.
+# A small model adds a full stop or question mark that is missing between two pieces.
 # Input shorter than 300 ms is rejected before final inference.
 keep_mic_ready = false  # holds the microphone open for 30 seconds after stopping
 # 0 = never; 1, 2, 5, 10, 15, 30, 60 = idle minutes;
@@ -67,7 +81,7 @@ normalize_gain = true
 # Optional private audio storage under $XDG_STATE_HOME/hype-flow (default: off).
 # Recovery stores failed/interrupted recordings; history stores successful ones.
 # Each collection keeps the latest 20 WAVs, mode 0600 in mode-0700 directories.
-# Disabling these settings stops future persistence; Delete saved recordings
+# Disabling these settings stops future persistence; Advanced > Saved recordings > Delete…
 # removes existing saved audio. Retry copies text instead of targeting another app.
 recover_recordings = false
 history_enabled = false
@@ -75,19 +89,19 @@ history_enabled = false
 # Deterministic text features. Protected URLs, addresses, quotes and code bypass them.
 spoken_commands = false
 remove_restarts = false
-format_numbers = false
+format_numbers = true
+fix_grammar = true  # agreement, verb forms, plurals, a/an, sound-alikes; downloads 440 MB once, about 120 MB more memory while loaded; stops after about 100 ms and keeps the fixes found
 capitalize_after_filler = false
 
-# Confidence and anomaly gates are experimental until calibrated on your speech.
+# The confidence gate is experimental until calibrated on your speech.
 # Missing confidence prevents fuzzy correction when confidence_filtering is on.
 confidence_filtering = false
 confidence_threshold = -1.0
-hallucination_filtering = false
-anomaly_threshold = 3.0
-# Only one retry, and only when an energy gate detects sustained audible input.
-soft_speech_retry = false
+# Listens once more when there was sound but no text.
+soft_speech_retry = true
 
 # Advanced CPU runtime experiments. Unified uses 128 features and 110M models use 80.
 # feature_dim = 80
+# "cpu" also applies setup-session.cfg when setup has put one in the model folder.
 provider = "cpu"
 # provider = "cpu:/absolute/model/directory/session.cfg"

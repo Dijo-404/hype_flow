@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["pyarrow", "soundfile", "numpy", "soxr"]
-# ///
 """Prepare reproducible public, augmented, long-form and no-keyword evaluation sets.
 
-Use ``uv run tools/prepare-eval.py public --out ~/.cache/hype-flow-eval`` for
-public data. Other commands use only Python's standard library. Audio stays in
+Public data needs pyarrow, soundfile, numpy and soxr; docs/eval-results/README.md
+has the ``uv run`` command. Other commands use only Python's standard library. Audio stays in
 an external output directory; never commit personal speech or raw transcripts.
 The media command additionally requires the ffmpeg executable.
 """
@@ -82,7 +78,6 @@ def augmented(records, out):
         samples = read_audio(record["audio"])
         rms = math.sqrt(sum(value * value for value in samples) / max(1, len(samples)))
         for snr in (None, 0, 5, 10, 15):
-            # Measure actual generated noise RMS, so each requested SNR is reproducible.
             noise = [rng.gauss(0, 1) for _ in samples]
             noise_rms = math.sqrt(
                 sum(value * value for value in noise) / max(1, len(noise))
@@ -91,7 +86,6 @@ def augmented(records, out):
                 0 if snr is None else rms / (10 ** (snr / 20) * max(noise_rms, 1e-12))
             )
             mixed = [sample + value * scale for sample, value in zip(samples, noise)]
-            # Uniform scaling prevents clipping without changing SNR.
             peak = max([32767] + [abs(value) for value in mixed])
             mixed = [int(value * 32767 / peak) for value in mixed]
             leading, trailing = (
@@ -287,7 +281,6 @@ def fetch_shard(out, revision, relative):
         except (OSError, urllib.error.URLError):
             if attempt == 4:
                 raise
-            # Retain received bytes and resume instead of restarting a large shard.
             time.sleep(min(2**attempt, 8))
     return cache
 
@@ -306,7 +299,6 @@ def public(out, per_set, revision, download_workers=4):
         for shard in dict.fromkeys((0, count // 2, count - 1))
     ]
     with ThreadPoolExecutor(max_workers=download_workers) as pool:
-        # Downloads are independent; sampling remains sequential and deterministic.
         futures = [
             pool.submit(fetch_shard, out, revision, relative) for relative in relatives
         ]

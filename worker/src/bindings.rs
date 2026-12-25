@@ -686,6 +686,51 @@ impl Default for SherpaOnnxSpeechSegment {
 pub struct SherpaOnnxVoiceActivityDetector {
     _unused: [u8; 0],
 }
+#[doc = " @brief Online punctuation model configuration.\n\n Example using `sherpa-onnx-online-punct-en-2024-08-06`:\n\n @code\n SherpaOnnxOnlinePunctuationModelConfig model;\n memset(&model, 0, sizeof(model));\n model.cnn_bilstm =\n \"./sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx\"; model.bpe_vocab =\n \"./sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab\"; model.num_threads = 1;\n model.provider = \"cpu\";\n @endcode"]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOnlinePunctuationModelConfig {
+    #[doc = " Online punctuation model file."]
+    pub cnn_bilstm: *const ::std::os::raw::c_char,
+    #[doc = " BPE vocabulary used by the model."]
+    pub bpe_vocab: *const ::std::os::raw::c_char,
+    #[doc = " Number of inference threads."]
+    pub num_threads: i32,
+    #[doc = " Non-zero to print debug information."]
+    pub debug: i32,
+    #[doc = " Execution provider such as `\"cpu\"`."]
+    pub provider: *const ::std::os::raw::c_char,
+}
+impl Default for SherpaOnnxOnlinePunctuationModelConfig {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[doc = " @brief Configuration for online punctuation."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOnlinePunctuationConfig {
+    #[doc = " Model configuration."]
+    pub model: SherpaOnnxOnlinePunctuationModelConfig,
+}
+impl Default for SherpaOnnxOnlinePunctuationConfig {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SherpaOnnxOnlinePunctuation {
+    _unused: [u8; 0],
+}
 #[doc = " @brief GTCRN offline denoiser model configuration."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -796,6 +841,11 @@ pub struct SherpaApi {
     pub SherpaOnnxCreateOfflineStream: unsafe extern "C" fn(
         recognizer: *const SherpaOnnxOfflineRecognizer,
     ) -> *const SherpaOnnxOfflineStream,
+    pub SherpaOnnxCreateOfflineStreamWithHotwords:
+        unsafe extern "C" fn(
+            recognizer: *const SherpaOnnxOfflineRecognizer,
+            hotwords: *const ::std::os::raw::c_char,
+        ) -> *const SherpaOnnxOfflineStream,
     pub SherpaOnnxDestroyOfflineStream:
         unsafe extern "C" fn(stream: *const SherpaOnnxOfflineStream),
     pub SherpaOnnxAcceptWaveformOffline: unsafe extern "C" fn(
@@ -839,6 +889,19 @@ pub struct SherpaApi {
         unsafe extern "C" fn(p: *const SherpaOnnxVoiceActivityDetector),
     pub SherpaOnnxVoiceActivityDetectorFlush:
         unsafe extern "C" fn(p: *const SherpaOnnxVoiceActivityDetector),
+    pub SherpaOnnxCreateOnlinePunctuation:
+        unsafe extern "C" fn(
+            config: *const SherpaOnnxOnlinePunctuationConfig,
+        ) -> *const SherpaOnnxOnlinePunctuation,
+    pub SherpaOnnxDestroyOnlinePunctuation:
+        unsafe extern "C" fn(punctuation: *const SherpaOnnxOnlinePunctuation),
+    pub SherpaOnnxOnlinePunctuationAddPunct: unsafe extern "C" fn(
+        punctuation: *const SherpaOnnxOnlinePunctuation,
+        text: *const ::std::os::raw::c_char,
+    )
+        -> *const ::std::os::raw::c_char,
+    pub SherpaOnnxOnlinePunctuationFreeText:
+        unsafe extern "C" fn(text: *const ::std::os::raw::c_char),
     pub SherpaOnnxCreateOfflineSpeechDenoiser:
         unsafe extern "C" fn(
             config: *const SherpaOnnxOfflineSpeechDenoiserConfig,
@@ -875,6 +938,9 @@ impl SherpaApi {
             .map(|sym| *sym)?;
         let SherpaOnnxCreateOfflineStream = __library
             .get(b"SherpaOnnxCreateOfflineStream\0")
+            .map(|sym| *sym)?;
+        let SherpaOnnxCreateOfflineStreamWithHotwords = __library
+            .get(b"SherpaOnnxCreateOfflineStreamWithHotwords\0")
             .map(|sym| *sym)?;
         let SherpaOnnxDestroyOfflineStream = __library
             .get(b"SherpaOnnxDestroyOfflineStream\0")
@@ -918,6 +984,18 @@ impl SherpaApi {
         let SherpaOnnxVoiceActivityDetectorFlush = __library
             .get(b"SherpaOnnxVoiceActivityDetectorFlush\0")
             .map(|sym| *sym)?;
+        let SherpaOnnxCreateOnlinePunctuation = __library
+            .get(b"SherpaOnnxCreateOnlinePunctuation\0")
+            .map(|sym| *sym)?;
+        let SherpaOnnxDestroyOnlinePunctuation = __library
+            .get(b"SherpaOnnxDestroyOnlinePunctuation\0")
+            .map(|sym| *sym)?;
+        let SherpaOnnxOnlinePunctuationAddPunct = __library
+            .get(b"SherpaOnnxOnlinePunctuationAddPunct\0")
+            .map(|sym| *sym)?;
+        let SherpaOnnxOnlinePunctuationFreeText = __library
+            .get(b"SherpaOnnxOnlinePunctuationFreeText\0")
+            .map(|sym| *sym)?;
         let SherpaOnnxCreateOfflineSpeechDenoiser = __library
             .get(b"SherpaOnnxCreateOfflineSpeechDenoiser\0")
             .map(|sym| *sym)?;
@@ -935,6 +1013,7 @@ impl SherpaApi {
             SherpaOnnxCreateOfflineRecognizer,
             SherpaOnnxDestroyOfflineRecognizer,
             SherpaOnnxCreateOfflineStream,
+            SherpaOnnxCreateOfflineStreamWithHotwords,
             SherpaOnnxDestroyOfflineStream,
             SherpaOnnxAcceptWaveformOffline,
             SherpaOnnxDecodeOfflineStream,
@@ -949,6 +1028,10 @@ impl SherpaApi {
             SherpaOnnxDestroySpeechSegment,
             SherpaOnnxVoiceActivityDetectorReset,
             SherpaOnnxVoiceActivityDetectorFlush,
+            SherpaOnnxCreateOnlinePunctuation,
+            SherpaOnnxDestroyOnlinePunctuation,
+            SherpaOnnxOnlinePunctuationAddPunct,
+            SherpaOnnxOnlinePunctuationFreeText,
             SherpaOnnxCreateOfflineSpeechDenoiser,
             SherpaOnnxDestroyOfflineSpeechDenoiser,
             SherpaOnnxOfflineSpeechDenoiserRun,
@@ -975,6 +1058,14 @@ impl SherpaApi {
         recognizer: *const SherpaOnnxOfflineRecognizer,
     ) -> *const SherpaOnnxOfflineStream {
         (self.SherpaOnnxCreateOfflineStream)(recognizer)
+    }
+    #[doc = " @brief Create a non-streaming ASR input stream with per-stream hotwords.\n\n @param recognizer A pointer returned by SherpaOnnxCreateOfflineRecognizer().\n @param hotwords Hotwords text to associate with the stream.\n @return A newly created stream. The caller owns the returned object and must\n         free it with SherpaOnnxDestroyOfflineStream().\n\n @code\n const SherpaOnnxOfflineStream *stream =\n     SherpaOnnxCreateOfflineStreamWithHotwords(recognizer,\n                                               \"▁HELLO ▁WORLD\");\n @endcode"]
+    pub unsafe fn SherpaOnnxCreateOfflineStreamWithHotwords(
+        &self,
+        recognizer: *const SherpaOnnxOfflineRecognizer,
+        hotwords: *const ::std::os::raw::c_char,
+    ) -> *const SherpaOnnxOfflineStream {
+        (self.SherpaOnnxCreateOfflineStreamWithHotwords)(recognizer, hotwords)
     }
     #[doc = " @brief Destroy a non-streaming ASR stream.\n\n @param stream A pointer returned by SherpaOnnxCreateOfflineStream() or\n               SherpaOnnxCreateOfflineStreamWithHotwords().\n\n @code\n SherpaOnnxDestroyOfflineStream(stream);\n stream = NULL;\n @endcode\n @see SherpaOnnxCreateOfflineStream"]
     pub unsafe fn SherpaOnnxDestroyOfflineStream(&self, stream: *const SherpaOnnxOfflineStream) {
@@ -1074,6 +1165,32 @@ impl SherpaApi {
         p: *const SherpaOnnxVoiceActivityDetector,
     ) {
         (self.SherpaOnnxVoiceActivityDetectorFlush)(p)
+    }
+    #[doc = " @brief Create an online punctuation processor.\n\n @param config Online punctuation configuration.\n @return A newly allocated punctuation processor on success, or NULL on\n         error. Free it with SherpaOnnxDestroyOnlinePunctuation()."]
+    pub unsafe fn SherpaOnnxCreateOnlinePunctuation(
+        &self,
+        config: *const SherpaOnnxOnlinePunctuationConfig,
+    ) -> *const SherpaOnnxOnlinePunctuation {
+        (self.SherpaOnnxCreateOnlinePunctuation)(config)
+    }
+    #[doc = " @brief Destroy an online punctuation processor.\n\n @param punctuation A pointer returned by SherpaOnnxCreateOnlinePunctuation()."]
+    pub unsafe fn SherpaOnnxDestroyOnlinePunctuation(
+        &self,
+        punctuation: *const SherpaOnnxOnlinePunctuation,
+    ) {
+        (self.SherpaOnnxDestroyOnlinePunctuation)(punctuation)
+    }
+    #[doc = " @brief Add punctuation to one text chunk using the online punctuation model.\n\n @param punctuation A pointer returned by SherpaOnnxCreateOnlinePunctuation().\n @param text Input text chunk.\n @return A newly allocated punctuated string. Free it with\n         SherpaOnnxOnlinePunctuationFreeText().\n\n @code\n const char *out =\n     SherpaOnnxOnlinePunctuationAddPunct(punct,\n         \"how are you i am fine thank you\");\n printf(\"%s\\n\", out);\n SherpaOnnxOnlinePunctuationFreeText(out);\n @endcode"]
+    pub unsafe fn SherpaOnnxOnlinePunctuationAddPunct(
+        &self,
+        punctuation: *const SherpaOnnxOnlinePunctuation,
+        text: *const ::std::os::raw::c_char,
+    ) -> *const ::std::os::raw::c_char {
+        (self.SherpaOnnxOnlinePunctuationAddPunct)(punctuation, text)
+    }
+    #[doc = " @brief Free a string returned by SherpaOnnxOnlinePunctuationAddPunct().\n\n @param text A pointer returned by SherpaOnnxOnlinePunctuationAddPunct()."]
+    pub unsafe fn SherpaOnnxOnlinePunctuationFreeText(&self, text: *const ::std::os::raw::c_char) {
+        (self.SherpaOnnxOnlinePunctuationFreeText)(text)
     }
     #[doc = " @brief Create an offline speech denoiser.\n\n Example using `gtcrn_simple.onnx`:\n\n @code\n SherpaOnnxOfflineSpeechDenoiserConfig config;\n memset(&config, 0, sizeof(config));\n config.model.gtcrn.model = \"./gtcrn_simple.onnx\";\n @endcode\n\n @param config Offline denoiser configuration.\n @return A newly allocated denoiser on success, or NULL on error. Free it\n         with SherpaOnnxDestroyOfflineSpeechDenoiser().\n @see SherpaOnnxDestroyOfflineSpeechDenoiser"]
     pub unsafe fn SherpaOnnxCreateOfflineSpeechDenoiser(

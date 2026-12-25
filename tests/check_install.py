@@ -92,4 +92,8 @@ with tempfile.TemporaryDirectory(prefix="hype-flow-install-") as temporary:
         time.sleep(0.01)
     assert marker.read_text() == str(launcher), desktop.read_text()
     assert not (data / "hype-flow").exists()
+    unit = (data / "systemd/user/HypeFlow.service").read_text()
+    vnni = "vnni" in Path("/proc/cpuinfo").read_text()
+    assert unit.endswith("MemoryHigh=1G\nMemoryMax=1200M\n") == vnni, unit
+    assert "MemorySwapMax" not in unit
     print("Installation, absolute desktop path, private library and idempotence passed")

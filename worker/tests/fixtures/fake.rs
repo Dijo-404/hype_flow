@@ -2,7 +2,7 @@
 
 include!("types.rs");
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -10,6 +10,12 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 fn mode(name: &str) -> bool {
     std::env::var("FAKE_SHERPA_MODE").as_deref() == Ok(name)
 }
+
+fn long() -> bool {
+    mode("multi-piece") || mode("empty-long") || mode("empty-long-unsure")
+}
+
+const STRETCH: &str = " we| moved| the| desk| to| the| big| room| on| the| sec|ond| floor| and| it| is| quiet| there| the| printer| stays| here";
 
 fn handle<T>() -> *const T {
     Box::into_raw(Box::new(0_u8)).cast()
@@ -26,7 +32,7 @@ unsafe extern "C" fn SherpaOnnxCreateOfflineRecognizer(
 ) -> *const SherpaOnnxOfflineRecognizer {
     let config = &*config;
     let model = &config.model_config;
-    let ctc = mode("ctc-pause");
+    let ctc = !model.nemo_ctc.model.is_null();
     assert_eq!(config.feat_config.sample_rate, 16000);
     assert_eq!(
         config.feat_config.feature_dim,
@@ -53,15 +59,15 @@ unsafe extern "C" fn SherpaOnnxCreateOfflineRecognizer(
         );
     }
     assert_eq!(CStr::from_ptr(model.tokens), c"model/tokens.txt");
-    if config.hotwords_file.is_null() {
+    if model.bpe_vocab.is_null() {
         assert_eq!(CStr::from_ptr(config.decoding_method), c"greedy_search");
-        assert!(model.bpe_vocab.is_null());
+        assert!(config.hotwords_file.is_null());
     } else {
         assert_eq!(
             CStr::from_ptr(config.decoding_method),
             c"modified_beam_search"
         );
-        assert_eq!(CStr::from_ptr(config.hotwords_file), c"words");
+        assert_eq!(config.hotwords_file.is_null(), !mode("slash"));
         assert_eq!(CStr::from_ptr(model.modeling_unit), c"bpe");
         assert_eq!(CStr::from_ptr(model.bpe_vocab), c"model/bpe.vocab");
         assert_eq!(config.hotwords_score, 1.5);
@@ -80,6 +86,15 @@ unsafe extern "C" fn SherpaOnnxCreateOfflineStream(
     _: *const SherpaOnnxOfflineRecognizer,
 ) -> *const SherpaOnnxOfflineStream {
     Box::into_raw(Box::new(Vec::<f32>::new())).cast()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxCreateOfflineStreamWithHotwords(
+    recognizer: *const SherpaOnnxOfflineRecognizer,
+    hotwords: *const c_char,
+) -> *const SherpaOnnxOfflineStream {
+    eprintln!("hotwords {}", CStr::from_ptr(hotwords).to_str().unwrap());
+    SherpaOnnxCreateOfflineStream(recognizer)
 }
 
 #[unsafe(no_mangle)]
@@ -113,24 +128,73 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
 ) -> *const SherpaOnnxOfflineRecognizerResult {
     let samples = &*p.cast::<Vec<f32>>();
     static RESULTS: AtomicUsize = AtomicUsize::new(0);
+    const JOINS: [&str; 12] = [
+        "We went home",
+        "The house, was dark",
+        "and cold",
+        "And quiet",
+        "I'm sure.",
+        "Then we left",
+        "",
+        "Did it rain",
+        "Nobody",
+        "",
+        "Nobody knows",
+        "Odd words",
+    ];
     let json = if mode("ctc-pause") {
-        // Sample 12,000 is between the two padded VAD ranges.
         assert_eq!(samples.len(), 19_200);
         assert_eq!(samples[12_000 - 800], 12_000.0 / 65536.0);
         "{\"text\":\"paused\",\"timestamps\":[0.7]}".to_owned()
-    } else if mode("empty-first") {
+    } else if mode("empty-first") || mode("empty-unsure") {
         if RESULTS.fetch_add(1, Relaxed) == 0 {
             "{\"text\":\"\"}".to_owned()
         } else {
-            // The retry decodes the whole input, not the VAD-trimmed audio again.
-            assert_eq!(samples.len(), 20_000);
-            "{\"text\":\"recovered\"}".to_owned()
+            assert_eq!(samples.len(), 14_900);
+            assert_eq!((samples[3_999], samples[10_900]), (0.0, 0.0));
+            assert_eq!(samples[4_000], 8_400.0 / 65536.0);
+            let score = if mode("empty-first") { -0.1 } else { -0.9 };
+            format!("{{\"text\":\"recovered\",\"timestamps\":[0.5],\"ys_log_probs\":[{score}]}}")
         }
-    } else if mode("multi-piece") {
+    } else if mode("empty-long") || mode("empty-long-unsure") {
+        let whole = samples.len() > 96_320;
+        if whole || RESULTS.load(Relaxed) == 0 {
+            RESULTS.store(whole.into(), Relaxed);
+            "{\"text\":\"\"}".to_owned()
+        } else {
+            let score = if mode("empty-long") { -0.1 } else { -0.2 };
+            format!("{{\"text\":\"part\",\"timestamps\":[0.5],\"ys_log_probs\":[{score},{score},{score}]}}")
+        }
+    } else if mode("joins") {
+        format!("{{\"text\":\"{}\"}}", JOINS[RESULTS.fetch_add(1, Relaxed)])
+    } else if mode("stretch") {
+        let tokens: Vec<_> = STRETCH.split('|').collect();
+        let mut time = 0.0;
+        let times: Vec<_> = tokens
+            .iter()
+            .enumerate()
+            .map(|(at, token)| {
+                let slow = *token == "ond" || at > 0 && tokens[at - 1] == " there";
+                time += if slow { 1.6 } else { 0.1 };
+                time
+            })
+            .collect();
+        format!(
+            "{{\"text\":{:?},\"tokens\":{tokens:?},\"timestamps\":{times:?},\"ys_log_probs\":{times:?}}}",
+            tokens.concat().trim()
+        )
+    } else if mode("doubt") || mode("slash") {
+        let (word, score) = [("Claude", -8.0), ("Cloud", -0.1)][RESULTS.fetch_add(1, Relaxed) % 2];
+        format!(
+            "{{\"text\":\"{word}\",\"tokens\":[\" {word}\"],\"timestamps\":[0.4],\"ys_log_probs\":[{score}]}}"
+        )
+    } else if mode("guess") {
+        "{\"text\":\"Claude.\",\"ys_log_probs\":[-0.6]}".to_owned()
+    } else if long() {
         format!("{{\"text\":\"{}\",\"timestamps\":[0.5]}}", samples.len())
     } else if mode("oversize-result") {
         "x".repeat(1_048_577)
-    } else if samples.len() > 3 {
+    } else if samples.len() > 323 {
         format!(
             "{{\"count\":{},\"first\":{:?},\"last\":{:?}}}",
             samples.len(),
@@ -138,7 +202,7 @@ unsafe extern "C" fn SherpaOnnxGetOfflineStreamResult(
             samples[samples.len() - 1]
         )
     } else {
-        format!("{{\"samples\":{samples:?}}}")
+        format!("{{\"samples\":{:?}}}", &samples[..samples.len().min(3)])
     };
     Box::into_raw(Box::new(SherpaOnnxOfflineRecognizerResult {
         json: CString::new(json).unwrap().into_raw(),
@@ -169,22 +233,21 @@ unsafe extern "C" fn SherpaOnnxCreateVoiceActivityDetector(
     assert_eq!(CStr::from_ptr(config.provider), c"cpu");
     assert_eq!(config.sample_rate, 16000);
     assert_eq!(config.num_threads, 1);
-    assert_eq!(silero.threshold, 0.3);
     assert_eq!(silero.min_silence_duration, 0.45);
     assert_eq!(silero.min_speech_duration, 0.06);
     assert_eq!(silero.window_size, 512);
-    // The piece limit (worker default 20 seconds) bounds speech and the VAD buffer.
-    let piece = if mode("multi-piece") { 5.0 } else { 20.0 };
+    let piece = if long() { 5.0 } else { 20.0 };
     assert_eq!(silero.max_speech_duration, piece);
     assert_eq!(buffer_seconds, piece + 5.0);
-    handle()
+    Box::into_raw(Box::new(silero.threshold)).cast()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn SherpaOnnxDestroyVoiceActivityDetector(
     p: *const SherpaOnnxVoiceActivityDetector,
 ) {
-    free_handle(p, "vad");
+    drop(Box::from_raw(p.cast_mut().cast::<f32>()));
+    eprintln!("drop vad");
 }
 
 #[unsafe(no_mangle)]
@@ -200,7 +263,7 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorAcceptWaveform(
     } else if mode("fallback") {
         assert_eq!(n, 3);
         assert_eq!(*samples, -1.0);
-    } else if mode("multi-piece") {
+    } else if long() {
         assert_eq!(n, 512);
     } else {
         assert_eq!(n, if offset == 39 { 32 } else { 512 });
@@ -227,8 +290,9 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorFront(
     let first = SEGMENTS.load(Relaxed) == 2;
     let (start, n) = if mode("ctc-pause") {
         if first { (8_000, 500) } else { (19_800, 100) }
-    } else if mode("multi-piece") {
-        // The first padded range ends where a 0.1 s split window starts.
+    } else if mode("short-gap") {
+        if first { (8_000, 500) } else { (19_380, 100) }
+    } else if long() {
         if first { (16_000, 47_200) } else { (80_000, 40_000) }
     } else if first {
         (10_000, 500)
@@ -250,8 +314,9 @@ unsafe extern "C" fn SherpaOnnxDestroySpeechSegment(p: *const SherpaOnnxSpeechSe
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorReset(
-    _: *const SherpaOnnxVoiceActivityDetector,
+    p: *const SherpaOnnxVoiceActivityDetector,
 ) {
+    eprintln!("threshold {}", *p.cast::<f32>());
     WINDOWS.store(0, Relaxed);
     SEGMENTS.store(0, Relaxed);
 }
@@ -264,7 +329,7 @@ unsafe extern "C" fn SherpaOnnxVoiceActivityDetectorFlush(
         assert_eq!(WINDOWS.load(Relaxed), 4);
     } else if mode("fallback") {
         assert_eq!(WINDOWS.load(Relaxed), 1);
-    } else if mode("multi-piece") {
+    } else if long() {
         assert_eq!(WINDOWS.load(Relaxed), 250);
         SEGMENTS.store(2, Relaxed);
     } else {
@@ -324,4 +389,47 @@ unsafe extern "C" fn SherpaOnnxDestroyDenoisedAudio(p: *const SherpaOnnxDenoised
     drop(Box::from_raw(samples));
     PENDING_AUDIO.fetch_sub(1, Relaxed);
     eprintln!("drop audio");
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxCreateOnlinePunctuation(
+    config: *const SherpaOnnxOnlinePunctuationConfig,
+) -> *const SherpaOnnxOnlinePunctuation {
+    let model = &(*config).model;
+    assert_eq!(CStr::from_ptr(model.cnn_bilstm), c"punct/model.int8.onnx");
+    assert_eq!(CStr::from_ptr(model.bpe_vocab), c"punct/bpe.vocab");
+    assert_eq!(CStr::from_ptr(model.provider), c"cpu");
+    assert_eq!(model.num_threads, 1);
+    handle()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxDestroyOnlinePunctuation(p: *const SherpaOnnxOnlinePunctuation) {
+    free_handle(p, "punctuation");
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxOnlinePunctuationAddPunct(
+    _: *const SherpaOnnxOnlinePunctuation,
+    text: *const c_char,
+) -> *const c_char {
+    let marked = match CStr::from_ptr(text).to_str().unwrap() {
+        "we went home the house was dark" => "We went home. The house was dark.",
+        "then we left did it rain" => "Then we left, did it rain?",
+        "did it rain nobody" => "Did it rain? Nobody.",
+        "did it rain nobody knows" => "Did it rain? Nobody knows.",
+        "nobody knows odd words" => "Nobody knows. Odd.",
+        text if mode("stretch") => {
+            assert_eq!(text, STRETCH.replace('|', "").trim());
+            "we moved the desk to the big room on the second. Floor and it is quiet there. The printer stays here."
+        }
+        text => panic!("unexpected {text}"),
+    };
+    CString::new(marked).unwrap().into_raw()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn SherpaOnnxOnlinePunctuationFreeText(text: *const c_char) {
+    drop(CString::from_raw(text.cast_mut()));
+    eprintln!("drop text");
 }

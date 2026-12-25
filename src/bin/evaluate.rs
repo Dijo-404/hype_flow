@@ -3,6 +3,7 @@ mod metrics;
 
 use anyhow::{Context, Result, bail, ensure};
 use hype_flow::{
+    audio::transcribe_eager,
     backend::{Engine, RATE, Transcription, read_wav},
     cleanup,
     config::{Config, runtime_dir},
@@ -25,13 +26,14 @@ use tempfile::Builder;
 const USAGE: &str =
     "Usage: hype-flow-evaluate <manifest> [--config <path>] [--normalizer strict|whisper|formatted]
     [--max-wer <fraction>] [--boosting on|off] [--boost-score <score>] [--repeats <N>]
-    [--set key=value] [--summary <path>]
+    [--set key=value] [--summary <path>] [--eager]
 
 Evaluate local mono 16 kHz PCM16 WAV recordings using the offline dictation engine.
 JSONL manifest: {\"audio\": \"relative.wav\", \"text\": \"reference\", \"tags\": [\"quiet\"]}.
 All three scores are reported. --normalizer selects the --max-wer gate (default strict).
 Default config is Config::default(), never live preferences. --config pins TOML settings.
 --set overrides a TOML value, e.g. --set threads=2 or --set noise_suppression=true.
+--eager decodes piece by piece as live dictation does, instead of the whole recording at once.
 Latency excludes loading, audio reads and scoring; minimum of N decode+cleanup repeats.
 Reported real_time_factor follows the plan: audio seconds / processing seconds (higher is faster).";
 
@@ -45,6 +47,7 @@ struct Options {
     repeats: usize,
     normalizer: String,
     overrides: Vec<String>,
+    eager: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -58,6 +61,7 @@ impl Default for Options {
             repeats: 1,
             normalizer: "strict".into(),
             overrides: Vec::new(),
+            eager: false,
         }
     }
 }
@@ -81,6 +85,10 @@ fn options() -> Result<Option<Options>> {
         }
         if !positional && matches!(text, "-h" | "--help") {
             return Ok(None);
+        }
+        if !positional && text == "--eager" {
+            options.eager = true;
+            continue;
         }
         if !positional && text.len() > 1 && text.starts_with('-') {
             let (flag, inline) = text.split_once('=').unwrap_or((text, ""));
@@ -203,7 +211,7 @@ fn provenance(values: &Config) -> Result<BTreeMap<String, serde_json::Value>> {
             result.insert(name.into(), fingerprint(&path)?);
         }
     }
-    if let Some(path) = values.provider.strip_prefix("cpu:") {
+    if let Some(path) = hype_flow::setup::provider(values).strip_prefix("cpu:") {
         result.insert("session_config".into(), fingerprint(Path::new(path))?);
     }
 
@@ -264,10 +272,7 @@ fn dataset_macro_scores(
 }
 
 fn clean_transcription(transcript: &Transcription, values: &Config) -> Result<String> {
-    if values.hallucination_filtering && transcript.anomaly_score >= values.anomaly_threshold {
-        return Ok(String::new());
-    }
-    cleanup::process_with_confidence(&transcript.text, values, &transcript.words)
+    cleanup::process_with_confidence(&transcript.text, values, &transcript.words, &[])
 }
 
 fn evaluate(options: Options) -> Result<bool> {
@@ -304,8 +309,8 @@ fn evaluate(options: Options) -> Result<bool> {
     let mut audio_seconds = 0.0;
     let mut confidence_words = 0;
     let mut low_confidence_words = 0;
-    let mut anomalous_cases = 0;
     let mut unstable_cases = 0;
+    let mut skipped_tails = 0;
     let load_start = Instant::now();
     engine.ensure()?;
     let load_seconds = load_start.elapsed().as_secs_f64();
@@ -317,10 +322,19 @@ fn evaluate(options: Options) -> Result<bool> {
         let mut transcript = String::new();
         let mut stable = true;
         let mut detailed = Transcription::default();
+        let mut tail_skipped = false;
         for repeat in 0..options.repeats {
             let start = Instant::now();
-            let current_detailed = engine.transcribe_detailed(&pcm)?;
+            let (current_detailed, skipped) = if options.eager {
+                let maximum = values.max_piece_seconds as usize;
+                transcribe_eager(&engine, &pcm, maximum, |heard| {
+                    clean_transcription(heard, &values).ok()
+                })?
+            } else {
+                (engine.transcribe_detailed(&pcm)?, false)
+            };
             let current = clean_transcription(&current_detailed, &values)?;
+            let current = engine.fix_grammar(current, &values, &|| false);
             let current_raw = &current_detailed.text;
             let elapsed = start.elapsed().as_secs_f64();
             if repeat > 0 {
@@ -331,9 +345,11 @@ fn evaluate(options: Options) -> Result<bool> {
                 transcript = current;
                 raw = current_raw.clone();
                 detailed = current_detailed;
+                tail_skipped = skipped;
             }
         }
         unstable_cases += usize::from(!stable);
+        skipped_tails += usize::from(tail_skipped);
         let low_words = detailed
             .words
             .iter()
@@ -341,7 +357,6 @@ fn evaluate(options: Options) -> Result<bool> {
             .count();
         confidence_words += detailed.words.len();
         low_confidence_words += low_words;
-        anomalous_cases += usize::from(detailed.anomaly_score >= values.anomaly_threshold);
         let normalized = whisper(&[&case.text, &raw, &transcript])?;
         let modes = [
             ("strict", words(&case.text), words(&raw), words(&transcript)),
@@ -400,7 +415,7 @@ fn evaluate(options: Options) -> Result<bool> {
             "errors":case_scores["strict"].errors,"raw_errors":case_raw_scores["strict"].errors,
             "words":case_scores["strict"].reference_words,"seconds":fastest,"audio_seconds":seconds,
             "real_time_factor":seconds/fastest,"repeat_transcripts_stable":stable,
-            "confidence_words":detailed.words.len(),"low_confidence_words":low_words,"anomaly_score":detailed.anomaly_score,
+            "confidence_words":detailed.words.len(),"low_confidence_words":low_words,"tail_skipped":tail_skipped,
             "scores":case_scores,"raw_scores":case_raw_scores,"peak_worker_rss_kib":engine.peak_worker_rss_kib()})
         )?;
         output.flush()?;
@@ -410,7 +425,7 @@ fn evaluate(options: Options) -> Result<bool> {
     let seconds: f64 = times.iter().sum();
     let macro_dataset_word_error_rate = dataset_macro_scores(&by_tag);
     let summary = json!({"type":"summary","provenance":provenance,"manifest_sha256":format!("{:x}",Sha256::digest(contents.as_bytes())),"config":values,"normalizer":options.normalizer,"repeats":options.repeats,
-        "cases":cases.len(),"confidence_words":confidence_words,"low_confidence_words":low_confidence_words,"anomalous_cases":anomalous_cases,"unstable_repeat_cases":unstable_cases,"word_error_rate":scores["strict"].word_error_rate,
+        "cases":cases.len(),"confidence_words":confidence_words,"low_confidence_words":low_confidence_words,"eager":options.eager,"skipped_tails":skipped_tails,"unstable_repeat_cases":unstable_cases,"word_error_rate":scores["strict"].word_error_rate,
         "raw_word_error_rate":raw_scores["strict"].word_error_rate,"errors":scores["strict"].errors,
         "reference_words":scores["strict"].reference_words,"scores":scores,"raw_scores":raw_scores,
         "keywords":keywords,"macro_dataset_word_error_rate":macro_dataset_word_error_rate,"by_tag":by_tag,"by_length":by_length,"load_seconds":load_seconds,
@@ -491,8 +506,8 @@ mod tests {
     }
 
     #[test]
-    fn evaluation_applies_confidence_and_anomaly_controls_to_detailed_results() {
-        let mut values = Config {
+    fn evaluation_applies_confidence_controls_to_detailed_results() {
+        let values = Config {
             prompt: "Sinead".into(),
             fuzzy_vocabulary: true,
             confidence_filtering: true,
@@ -503,9 +518,7 @@ mod tests {
             words: vec![hype_flow::backend::WordConfidence {
                 text: "Shunade".into(),
                 min_log_probability: -0.1,
-                ..Default::default()
             }],
-            anomaly_score: 4.0,
             ..Default::default()
         };
         assert_eq!(
@@ -514,9 +527,6 @@ mod tests {
         );
         transcript.words[0].min_log_probability = -2.0;
         assert_eq!(clean_transcription(&transcript, &values).unwrap(), "Sinead");
-        values.hallucination_filtering = true;
-        assert_eq!(clean_transcription(&transcript, &values).unwrap(), "");
-        assert_eq!(transcript.text, "Shunade");
     }
 
     #[test]
@@ -528,6 +538,7 @@ mod tests {
         let config = configuration(&options).unwrap();
         assert!(!config.fuzzy_vocabulary);
         assert!(!config.vocabulary_boosting);
+        assert_eq!(config.normalize_gain, Config::default().normalize_gain);
         assert_eq!(config.threads, 4);
     }
 }

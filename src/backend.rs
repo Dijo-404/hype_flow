@@ -1,7 +1,13 @@
 use crate::config::Config;
+use crate::grammar;
+use crate::learned::Learned;
 use crate::process::{CHILD_GRACE, ChildGroup, nonblocking, run_command_until, wait_for_io};
 use crate::segments::{ctc_preroll, split_at_pauses_with_limit};
-use crate::setup::{model_files, variant_for_path};
+use crate::setup::{
+    grammar_dir, grammar_ready, model_files, provider, punctuation_dir, punctuation_ready,
+    variant_for_path,
+};
+use crate::text_processing::{ABBREVIATION, spoken_punctuation};
 use crate::vocabulary::hotwords;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -23,6 +29,9 @@ pub(crate) const PCM_LIMIT: usize = RATE * MAX_SECONDS * 2;
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const DECODE_TIMEOUT: Duration = Duration::from_secs(600);
+const GRAMMAR_TIMEOUT: Duration = Duration::from_millis(150);
+const GRAMMAR_LIMIT: usize = 16 * 1024;
+const TEXT_REQUEST: u32 = 1 << 31;
 static SANDBOX_WORKS: AtomicBool = AtomicBool::new(false);
 
 fn bubblewrap(reads: &[&Path]) -> Command {
@@ -43,14 +52,12 @@ fn bubblewrap(reads: &[&Path]) -> Command {
         "--tmpfs",
         "/run",
     ]);
-    // Path sockets such as the session bus still connect across a network namespace.
     let shared = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute() && path.is_dir());
     if let Some(shared) = &shared {
         command.arg("--tmpfs").arg(shared);
     }
-    // Later mounts win: re-expose what the recognizer reads, never a hidden root itself.
     let hidden = [Path::new("/tmp"), Path::new("/run")];
     for path in reads {
         if !hidden
@@ -113,14 +120,10 @@ pub(crate) fn pcm_from_wav(reader: impl Read) -> Result<Vec<u8>> {
     Ok(pcm)
 }
 
-/// A recognized word with conservative minimum token confidence.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct WordConfidence {
     pub text: String,
-    pub start_seconds: f64,
-    pub end_seconds: f64,
     pub min_log_probability: f64,
-    pub duration_is_reliable: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -128,45 +131,48 @@ pub struct Transcription {
     pub text: String,
     pub audio_seconds: f64,
     pub words: Vec<WordConfidence>,
-    pub anomaly_score: f64,
+    pub stop: Option<char>,
 }
 
 impl Transcription {
-    pub fn append(&mut self, mut other: Self, offset_seconds: f64) {
-        if !self.text.is_empty() && !other.text.is_empty() {
+    pub fn append(&mut self, mut other: Self) {
+        if self.text.is_empty() {
+            self.stop = other.stop;
+        } else if !other.text.is_empty() {
+            if let Some(stop) = other.stop
+                && self.text.ends_with(char::is_alphanumeric)
+                && spoken_punctuation(&other.text).starts_with(char::is_alphanumeric)
+            {
+                self.text.push(stop);
+            }
+            let first = other
+                .text
+                .split(|c: char| !c.is_alphabetic())
+                .next()
+                .unwrap();
+            let lower = first.to_lowercase();
+            if let Some(open) = self.text.strip_suffix('.')
+                && !open.ends_with('.')
+                && !ABBREVIATION.is_match(open)
+                && other.text.starts_with(char::is_lowercase)
+            {
+                self.text.pop();
+            } else if !self.text.ends_with(['.', '!', '?'])
+                && first.chars().skip(1).all(char::is_lowercase)
+                && crate::restarts::function_word(&lower)
+            {
+                other.text.replace_range(..first.len(), &lower);
+            }
             self.text.push(' ');
         }
         self.text.push_str(&other.text);
-        self.audio_seconds = self.audio_seconds.max(offset_seconds + other.audio_seconds);
-        for word in &mut other.words {
-            word.start_seconds += offset_seconds;
-            word.end_seconds += offset_seconds;
-        }
+        self.audio_seconds += other.audio_seconds;
         self.words.extend(other.words);
-        self.anomaly_score = anomaly_score(&self.words);
     }
 }
 
-fn anomaly_score(words: &[WordConfidence]) -> f64 {
-    // faster-whisper's word probability/duration anomaly heuristic; opt-in only.
-    words
-        .iter()
-        .take(8)
-        .map(|word| {
-            let duration = (word.end_seconds - word.start_seconds).max(0.0);
-            f64::from(word.min_log_probability.exp() < 0.15)
-                + if word.duration_is_reliable && duration < 0.133 {
-                    (0.133 - duration) * 15.0
-                } else {
-                    0.0
-                }
-                + if word.duration_is_reliable && duration > 2.0 {
-                    duration - 2.0
-                } else {
-                    0.0
-                }
-        })
-        .sum()
+fn decode_work(bytes: usize) -> f64 {
+    1.5 + bytes as f64 / (RATE * 2) as f64
 }
 
 fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> {
@@ -181,6 +187,9 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
     let mut result = Transcription {
         text,
         audio_seconds,
+        stop: response["stop"]
+            .as_str()
+            .and_then(|stop| stop.chars().next()),
         ..Default::default()
     };
     if let Some(chunks) = response.get("chunks").and_then(Value::as_array) {
@@ -198,18 +207,11 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
                         && *duration >= 0.0
                         && offset + duration <= audio_seconds + 0.1
                 });
-            // Older workers omit per-piece duration; never invent a confidence range.
             let Some(duration) = duration else {
                 continue;
             };
             let decoded = transcription(&chunk["result"], duration)?;
-            result
-                .words
-                .extend(decoded.words.into_iter().map(|mut word| {
-                    word.start_seconds += offset;
-                    word.end_seconds += offset;
-                    word
-                }));
+            result.words.extend(decoded.words);
         }
     } else if let (Some(tokens), Some(times), Some(probabilities)) = (
         response.get("tokens").and_then(Value::as_array),
@@ -234,7 +236,6 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
             };
             let Some(log_probability) = probabilities[index]
                 .as_f64()
-                // Vocabulary boosting adds up to 3.0 to the reported value.
                 .filter(|p| p.is_finite() && *p <= 3.0)
                 .map(|p| p.min(0.0))
             else {
@@ -242,31 +243,6 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
                 break;
             };
             previous_time = time;
-            let native_duration = response
-                .get("durations")
-                .and_then(Value::as_array)
-                .and_then(|durations| durations.get(index))
-                .and_then(Value::as_f64)
-                .filter(|duration| {
-                    duration.is_finite()
-                        && *duration >= 0.0
-                        && time + duration <= audio_seconds + 0.1
-                });
-            let duration_is_reliable = native_duration.is_some()
-                && response
-                    .get("durations_reliable")
-                    .and_then(Value::as_array)
-                    .is_none_or(|flags| flags.get(index).and_then(Value::as_bool) == Some(true));
-            let end = native_duration
-                .map(|duration| time + duration)
-                .unwrap_or_else(|| {
-                    times
-                        .get(index + 1)
-                        .and_then(Value::as_f64)
-                        .unwrap_or(audio_seconds)
-                })
-                .max(time)
-                .min(audio_seconds.max(time));
             let begins_word = token.starts_with('▁') || token.starts_with(char::is_whitespace);
             let token = token.trim_start_matches('▁').trim();
             if token.is_empty() {
@@ -275,23 +251,17 @@ fn transcription(response: &Value, audio_seconds: f64) -> Result<Transcription> 
             if begins_word || result.words.is_empty() {
                 result.words.push(WordConfidence {
                     text: token.to_owned(),
-                    start_seconds: time,
-                    end_seconds: end,
                     min_log_probability: log_probability,
-                    duration_is_reliable,
                 });
             } else if let Some(word) = result.words.last_mut() {
                 word.text.push_str(token);
-                word.end_seconds = end;
                 word.min_log_probability = word.min_log_probability.min(log_probability);
-                word.duration_is_reliable &= duration_is_reliable;
             }
         }
         if !valid {
             result.words.clear();
         }
     }
-    result.anomaly_score = anomaly_score(&result.words);
     Ok(result)
 }
 
@@ -301,12 +271,23 @@ struct Worker {
     stdout: ChildStdout,
     _hotwords: Option<NamedTempFile>,
     epoch: u64,
+    grammar: bool,
+    edits_pending: bool,
 }
 
 impl Worker {
     fn response(&mut self, deadline: Instant, cancelled: &impl Fn() -> bool) -> Result<Value> {
         let mut header = [0; 4];
         self.read(&mut header, deadline, cancelled)?;
+        self.body(header, deadline, cancelled)
+    }
+
+    fn body(
+        &mut self,
+        header: [u8; 4],
+        deadline: Instant,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Value> {
         let size = u32::from_le_bytes(header) as usize;
         ensure!(
             (1..=RESPONSE_LIMIT).contains(&size),
@@ -318,6 +299,29 @@ impl Worker {
             serde_json::from_slice(&body).context("Invalid speech backend response")?;
         ensure!(response.is_object(), "Invalid speech backend response");
         Ok(response)
+    }
+
+    fn edits(&mut self, deadline: Instant, cancelled: &impl Fn() -> bool) -> Result<Value> {
+        let mut header = [0; 4];
+        self.read(&mut header, deadline, cancelled)?;
+        self.edits_pending = false;
+        self.body(header, Instant::now() + CHILD_GRACE, cancelled)
+    }
+
+    fn propose_edits(
+        &mut self,
+        text: &str,
+        deadline: Instant,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Value> {
+        if self.edits_pending {
+            self.edits(deadline, cancelled)?;
+        }
+        let header = (text.len() as u32 | TEXT_REQUEST).to_le_bytes();
+        let request = [&header, text.as_bytes()].concat();
+        self.write(&request, Instant::now() + CHILD_GRACE, cancelled)?;
+        self.edits_pending = true;
+        self.edits(deadline, cancelled)
     }
 
     fn read(
@@ -373,20 +377,29 @@ impl Drop for Worker {
 
 pub struct Engine {
     config: Config,
+    learned: Option<Arc<Learned>>,
     runtime: PathBuf,
     worker: Mutex<Option<Worker>>,
     // Even epochs allow I/O. Incrementing twice across stop/prepare keeps old I/O cancelled.
     epoch: AtomicU64,
+    pace: AtomicU64,
 }
 
 impl Engine {
     pub fn new(config: Config, runtime: PathBuf) -> Self {
         Self {
             config,
+            learned: None,
             runtime,
             worker: Mutex::new(None),
             epoch: AtomicU64::new(0),
+            pace: AtomicU64::new(0),
         }
+    }
+
+    pub fn with_learned(mut self, learned: Arc<Learned>) -> Self {
+        self.learned = Some(learned);
+        self
     }
 
     pub(crate) fn normalizes_ctc_preroll(&self) -> bool {
@@ -430,12 +443,26 @@ impl Engine {
         if let Some(active) = worker.as_mut()
             && active.epoch == epoch
             && !active.group.exited()?
+            && (!active.edits_pending
+                || active
+                    .edits(Instant::now() + CHILD_GRACE, external_cancelled)
+                    .is_ok())
         {
             return Ok(());
         }
         *worker = None;
         *worker = Some(self.start(epoch, external_cancelled)?);
         Ok(())
+    }
+
+    pub(crate) fn revive(&self, epoch: u64, cancelled: &impl Fn() -> bool) {
+        if self.worker.lock().unwrap().is_none() {
+            let _ = self.ensure_scoped(epoch, cancelled);
+        }
+    }
+
+    pub(crate) fn expected_decode(&self, bytes: usize) -> f64 {
+        f64::from_bits(self.pace.load(Ordering::Relaxed)) * decode_work(bytes)
     }
 
     fn start(&self, epoch: u64, external_cancelled: &impl Fn() -> bool) -> Result<Worker> {
@@ -455,7 +482,6 @@ impl Engine {
 
         let cancelled = || self.cancelled(epoch) || external_cancelled();
         let server = Path::new(&config.server);
-        // Parents also cover the VAD and denoiser beside the model and the worker's lib/.
         let reads = [
             self.runtime.as_path(),
             model.parent().unwrap_or(model),
@@ -470,7 +496,6 @@ impl Engine {
                 cancelled,
             )
             .is_ok_and(|output| output.status.success());
-        // Remember only success, so a transient failure is probed again next start.
         SANDBOX_WORKS.fetch_or(sandbox, Ordering::Relaxed);
         ensure!(!cancelled(), "Speech backend startup cancelled");
         let mut command = if sandbox {
@@ -496,8 +521,9 @@ impl Engine {
                 .arg("--feature-dim")
                 .arg(config.feature_dim.to_string());
         }
-        if config.provider != "cpu" {
-            command.arg("--provider").arg(&config.provider);
+        let provider = provider(config);
+        if provider != "cpu" {
+            command.arg("--provider").arg(provider);
         }
         for (flag, value) in [
             ("--blank-penalty", config.blank_penalty.to_string()),
@@ -540,6 +566,14 @@ impl Engine {
                 command.arg(flag).arg(path);
             }
         }
+        let punctuation = punctuation_dir(model);
+        if punctuation_ready(&punctuation) {
+            command.arg("--punctuation").arg(punctuation);
+        }
+        let grammar = config.fix_grammar && grammar_ready(config);
+        if grammar {
+            command.arg("--grammar").arg(grammar_dir(config));
+        }
 
         let log_path = self.runtime.join("backend.log");
         let mut log = NamedTempFile::new_in(&self.runtime)?;
@@ -572,6 +606,8 @@ impl Engine {
             stdout,
             _hotwords: context_file,
             epoch,
+            grammar,
+            edits_pending: false,
         };
         let result = worker
             .response(Instant::now() + LOAD_TIMEOUT, &cancelled)
@@ -598,6 +634,20 @@ impl Engine {
         &self,
         pcm: &[u8],
         epoch: u64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Transcription> {
+        self.transcribe_once(pcm, epoch, cancelled)
+            .or_else(|error| {
+                self.ensure_scoped(epoch, cancelled)?;
+                eprintln!("Trying speech inference again: {error:#}");
+                self.transcribe_once(pcm, epoch, cancelled)
+            })
+    }
+
+    pub(crate) fn transcribe_once(
+        &self,
+        pcm: &[u8],
+        epoch: u64,
         external_cancelled: &impl Fn() -> bool,
     ) -> Result<Transcription> {
         ensure!(
@@ -611,10 +661,11 @@ impl Engine {
             });
         }
         let audio_seconds = pcm.len() as f64 / (RATE * 2) as f64;
-        let (pcm, source_offset) = if self.normalizes_ctc_preroll() {
+        let work = decode_work(pcm.len());
+        let pcm = if self.normalizes_ctc_preroll() {
             ctc_preroll(pcm)
         } else {
-            (pcm.into(), 0)
+            pcm.into()
         };
         let cancelled = || self.cancelled(epoch) || external_cancelled();
         let mut worker = self.worker.lock().unwrap();
@@ -624,12 +675,13 @@ impl Engine {
             .filter(|active| active.epoch == epoch)
             .context("Speech backend is not running")?;
         let result = (|| {
+            if active.edits_pending {
+                active.edits(Instant::now() + DECODE_TIMEOUT, &cancelled)?;
+            }
+            let started = Instant::now();
             let mut transcript = Transcription::default();
-            let mut audio_offset = source_offset as f64 / (RATE * 2) as f64;
             for segment in split_at_pauses_with_limit(&pcm, self.config.max_piece_seconds as usize)
             {
-                let segment_offset = audio_offset;
-                audio_offset += segment.len() as f64 / (RATE * 2) as f64;
                 if !segment.iter().any(|byte| *byte != 0) {
                     continue;
                 }
@@ -638,17 +690,12 @@ impl Engine {
                 active.write(&header, deadline, &cancelled)?;
                 active.write(segment, deadline, &cancelled)?;
                 let response = active.response(deadline, &cancelled)?;
-                let mut decoded =
-                    transcription(&response, segment.len() as f64 / (RATE * 2) as f64)?;
-                if segment_offset < 0.0 {
-                    for word in &mut decoded.words {
-                        word.start_seconds = word.start_seconds.max(-segment_offset);
-                        word.end_seconds = word.end_seconds.max(-segment_offset);
-                    }
-                }
-                transcript.append(decoded, segment_offset);
+                let seconds = segment.len() as f64 / (RATE * 2) as f64;
+                transcript.append(transcription(&response, seconds)?);
             }
             transcript.audio_seconds = audio_seconds;
+            let pace = started.elapsed().as_secs_f64() / work;
+            self.pace.store(pace.to_bits(), Ordering::Relaxed);
             ensure!(!cancelled(), "Speech inference cancelled");
             Ok(transcript)
         })();
@@ -666,10 +713,47 @@ impl Engine {
         })
     }
 
+    pub fn fix_grammar(
+        &self,
+        text: String,
+        values: &Config,
+        external_cancelled: &impl Fn() -> bool,
+    ) -> String {
+        let Some(edits) = self.grammar_edits(&text, external_cancelled) else {
+            return text;
+        };
+        let learned = self.learned.iter().flat_map(|learned| learned.active());
+        let learned = learned.map(|term| term.word).collect();
+        grammar::apply(&text, edits, values, learned).unwrap_or(text)
+    }
+
+    pub(crate) fn grammar_edits(
+        &self,
+        text: &str,
+        external_cancelled: &impl Fn() -> bool,
+    ) -> Option<Value> {
+        let mut worker = self.worker.lock().unwrap();
+        let active = worker.as_mut().filter(|active| {
+            active.grammar
+                && text.len() <= GRAMMAR_LIMIT
+                && text.split_whitespace().nth(5).is_some()
+        })?;
+        let epoch = active.epoch;
+        let cancelled = || self.cancelled(epoch) || external_cancelled();
+        let deadline = Instant::now() + GRAMMAR_TIMEOUT;
+        let edits = active.propose_edits(text, deadline, &cancelled).ok();
+        if edits.is_none() {
+            let late = cancelled() || Instant::now() >= deadline;
+            if !(active.edits_pending && late) {
+                *worker = None;
+            }
+        }
+        edits
+    }
+
     pub fn peak_worker_rss_kib(&self) -> Option<u64> {
         let worker = self.worker.lock().ok()?;
         let root = worker.as_ref()?.group.child.id();
-        // bwrap owns the direct child PID; inspect descendants for the recognizer.
         fn peak(pid: u32) -> Option<u64> {
             let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
             let own = status
@@ -726,11 +810,11 @@ mod confidence_tests {
     use serde_json::json;
 
     #[test]
-    fn subword_confidence_uses_minimum_and_preserves_original_time() {
+    fn subword_confidence_uses_minimum() {
         let decoded = transcription(
             &json!({"text":"OpenAI works.",
             "tokens":["▁Open","AI","▁works","."],
-            "timestamps":[0.2,0.3,0.6,0.9],"durations":[0.1,0.1,0.2,0.02],
+            "timestamps":[0.2,0.3,0.6,0.9],
             "ys_log_probs":[-0.1,-1.8,-0.2,-0.3]}),
             1.0,
         )
@@ -739,10 +823,6 @@ mod confidence_tests {
         assert_eq!(decoded.words[0].text, "OpenAI");
         assert_eq!(decoded.words[0].min_log_probability, -1.8);
         assert_eq!(decoded.words[1].text, "works.");
-        assert_eq!(decoded.words[1].end_seconds, 0.92);
-        let mut joined = Transcription::default();
-        joined.append(decoded, 15.0);
-        assert_eq!(joined.words[0].start_seconds, 15.2);
     }
 
     #[test]
@@ -751,7 +831,7 @@ mod confidence_tests {
             &json!({"text":"And fellow Americans,",
             "tokens":[" And"," fe","llow"," A","mer","ic","ans",","],
             "timestamps":[0.0,0.2,0.2,0.5,0.5,0.6,0.7,0.8],
-            "durations":[],"ys_log_probs":[-0.1,-0.1,-0.2,-0.1,-0.3,-0.1,-0.1,-0.4]}),
+            "ys_log_probs":[-0.1,-0.1,-0.2,-0.1,-0.3,-0.1,-0.1,-0.4]}),
             1.0,
         )
         .unwrap();
@@ -768,7 +848,7 @@ mod confidence_tests {
     }
 
     #[test]
-    fn chunks_use_exact_duration_and_missing_confidence_stays_unknown() {
+    fn chunks_give_their_words_and_missing_confidence_stays_unknown() {
         let decoded = transcription(
             &json!({"text":"one two", "chunks":[
                 {"audio_offset_seconds":2.0,"audio_duration_seconds":1.0,"result":{
@@ -779,10 +859,8 @@ mod confidence_tests {
             10.0,
         )
         .unwrap();
-        assert_eq!(decoded.words[0].start_seconds, 2.2);
-        assert_eq!(decoded.words[0].end_seconds, 3.0);
-        assert_eq!(decoded.words[1].start_seconds, 6.5);
-        assert_eq!(decoded.words[1].end_seconds, 8.0);
+        let scores = decoded.words.iter().map(|word| word.min_log_probability);
+        assert_eq!(scores.collect::<Vec<_>>(), [-0.1, -0.2]);
         assert!(
             transcription(&json!({"text":"old worker"}), 1.0)
                 .unwrap()
@@ -807,54 +885,5 @@ mod confidence_tests {
         .unwrap();
         assert_eq!(boosted.words[0].min_log_probability, 0.0);
         assert_eq!(boosted.words[1].min_log_probability, -0.2);
-    }
-
-    #[test]
-    fn anomaly_requires_low_probability_or_implausible_duration() {
-        let words = vec![
-            WordConfidence {
-                text: "noise".into(),
-                start_seconds: 0.0,
-                end_seconds: 0.02,
-                min_log_probability: -3.0,
-                duration_is_reliable: true,
-            };
-            3
-        ];
-        assert!(anomaly_score(&words) >= 3.0);
-        let words = vec![
-            WordConfidence {
-                text: "speech".into(),
-                start_seconds: 0.0,
-                end_seconds: 0.3,
-                min_log_probability: -0.1,
-                duration_is_reliable: true,
-            };
-            3
-        ];
-        assert_eq!(anomaly_score(&words), 0.0);
-    }
-
-    #[test]
-    fn silence_between_tokens_is_not_an_anomalous_word_duration() {
-        let response = json!({"text":"hello world", "tokens":[" hello", " world"],
-            "timestamps":[0.5, 6.0], "durations":[], "ys_log_probs":[-0.1, -0.1]});
-        let decoded = transcription(&response, 6.5).unwrap();
-        assert_eq!(decoded.words[0].end_seconds, 6.0);
-        assert!(!decoded.words[0].duration_is_reliable);
-        assert_eq!(decoded.anomaly_score, 0.0);
-
-        let mut native = response.clone();
-        native["durations"] = json!([5.5, 0.5]);
-        assert!(transcription(&native, 6.5).unwrap().anomaly_score >= 3.0);
-        native["durations_reliable"] = json!([false, true]);
-        assert_eq!(transcription(&native, 6.5).unwrap().anomaly_score, 0.0);
-
-        let mut low_probability = response;
-        low_probability["ys_log_probs"] = json!([-3.0, -3.0]);
-        assert_eq!(
-            transcription(&low_probability, 6.5).unwrap().anomaly_score,
-            2.0
-        );
     }
 }

@@ -10,6 +10,7 @@ test:
 check: test
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	sh tools/check-comments.sh
 
 check-python:
 	python3 -m unittest discover -s tests -v

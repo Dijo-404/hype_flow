@@ -29,8 +29,6 @@ pub fn formatted(text: &str) -> Vec<String> {
         .collect()
 }
 
-// Keep the published normalizer exact rather than approximating its number grammar.
-// This evaluation-only subprocess uses Python's standard library; dictation stays native.
 pub fn whisper(texts: &[&str]) -> Result<Vec<Vec<String>>> {
     let basic = include_str!("../../../tools/normalizers/basic.py");
     let english = include_str!("../../../tools/normalizers/english.py")

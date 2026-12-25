@@ -14,6 +14,7 @@ use crate::{cleanup, setup, vocabulary};
 
 pub const UNLOAD_AFTER_EACH: u32 = u32::MAX;
 pub const UNLOAD_CHOICES: [u32; 9] = [0, 1, 2, 5, 10, 15, 30, 60, UNLOAD_AFTER_EACH];
+const RETIRED: [&str; 3] = ["gpu", "hallucination_filtering", "anomaly_threshold"];
 
 pub fn data_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", ".local/share")
@@ -26,7 +27,6 @@ pub fn config_dir() -> PathBuf {
 fn xdg_dir(variable: &str, home_relative: &str) -> PathBuf {
     env::var_os(variable)
         .map(PathBuf::from)
-        // The XDG spec says to ignore empty and relative values.
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| env::home_dir().unwrap_or_default().join(home_relative))
         .join("hype-flow")
@@ -86,6 +86,7 @@ pub struct Config {
     pub remove_repetitions: bool,
     pub fuzzy_vocabulary: bool,
     pub fuzzy_tolerance: f64,
+    pub learn_words: bool,
     pub sounds: bool,
     pub pause_media: bool,
     pub trailing_space: bool,
@@ -100,11 +101,10 @@ pub struct Config {
     pub spoken_commands: bool,
     pub remove_restarts: bool,
     pub format_numbers: bool,
+    pub fix_grammar: bool,
     pub capitalize_after_filler: bool,
     pub confidence_filtering: bool,
     pub confidence_threshold: f64,
-    pub hallucination_filtering: bool,
-    pub anomaly_threshold: f64,
     pub soft_speech_retry: bool,
     pub dictation_shortcut: String,
     pub dictation_mode: String,
@@ -147,9 +147,10 @@ impl Default for Config {
             corrections: String::new(),
             filter_words: true,
             blocked_words: cleanup::DEFAULT_FILTERS.into(),
-            remove_repetitions: false,
+            remove_repetitions: true,
             fuzzy_vocabulary: false,
             fuzzy_tolerance: 0.18,
+            learn_words: true,
             sounds: true,
             pause_media: true,
             trailing_space: false,
@@ -163,13 +164,12 @@ impl Default for Config {
             history_enabled: false,
             spoken_commands: false,
             remove_restarts: false,
-            format_numbers: false,
+            format_numbers: true,
+            fix_grammar: true,
             capitalize_after_filler: false,
             confidence_filtering: false,
             confidence_threshold: -1.0,
-            hallucination_filtering: false,
-            anomaly_threshold: 3.0,
-            soft_speech_retry: false,
+            soft_speech_retry: true,
             dictation_shortcut: "Alt+Space".into(),
             dictation_mode: "toggle".into(),
             cancel_shortcut: "Mod+Ctrl+Escape".into(),
@@ -179,15 +179,13 @@ impl Default for Config {
 
 impl Config {
     pub fn from_table(mut supplied: toml::Table) -> Result<Self> {
-        // Older configurations carry an unused gpu flag.
-        supplied.remove("gpu");
+        supplied.retain(|key, _| !RETIRED.contains(&key));
         let variant = match supplied.get("model").and_then(toml::Value::as_str) {
             Some(model) => setup::variant_for_path(Path::new(model)),
             None => supplied
                 .get("model_variant")
                 .and_then(toml::Value::as_str)
                 .unwrap_or_else(|| {
-                    // 80 features without a variant meant the earlier 110M CTC default.
                     if supplied
                         .get("feature_dim")
                         .and_then(toml::Value::as_integer)
@@ -222,8 +220,7 @@ impl Config {
         let mut values = match read_existing(&path)? {
             Some(text) => {
                 let mut supplied: toml::Table = toml::from_str(&text)?;
-                // Older configurations carry an unused gpu flag.
-                supplied.remove("gpu");
+                supplied.retain(|key, _| !RETIRED.contains(&key));
                 let defaults = toml::Table::try_from(Self::default())?;
                 let mut unknown: Vec<_> = supplied
                     .keys()
@@ -254,6 +251,7 @@ impl Config {
             }
             None => Self::default(),
         };
+        values.max_piece_seconds = values.max_piece_seconds.min(30);
         values.validate()?;
         values.model = resolve_path(&values.model)?;
         values.server = resolve_path(&values.server)?;
@@ -312,8 +310,8 @@ impl Config {
             "vad_min_silence must be between 0.1 and 2 seconds"
         );
         ensure!(
-            (5..=60).contains(&self.max_piece_seconds),
-            "max_piece_seconds must be between 5 and 60"
+            (5..=30).contains(&self.max_piece_seconds),
+            "max_piece_seconds must be between 5 and 30"
         );
         ensure!(
             matches!(self.feature_dim, 80 | 128),
@@ -338,10 +336,6 @@ impl Config {
             self.confidence_threshold.is_finite()
                 && (-20.0..=0.0).contains(&self.confidence_threshold),
             "confidence_threshold must be between -20 and 0"
-        );
-        ensure!(
-            self.anomaly_threshold.is_finite() && (1.0..=20.0).contains(&self.anomaly_threshold),
-            "anomaly_threshold must be between 1 and 20"
         );
         vocabulary::hotwords(&self.prompt)?;
         vocabulary::terms(&self.blocked_words)?;
@@ -390,7 +384,7 @@ fn read_existing(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn stage_settings(directory: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
+pub(crate) fn stage_settings(directory: &Path, contents: &str) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))?;
@@ -422,6 +416,11 @@ fn resolve_path(value: &str) -> Result<String> {
     Ok(resolved.to_string_lossy().into_owned())
 }
 
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
+    let [left, right] = [left, right].map(|path| resolve_path(&path.to_string_lossy()).ok());
+    left.is_some() && left == right
+}
+
 fn resolve_components(resolved: &mut PathBuf, path: &Path, active: &mut HashSet<PathBuf>) {
     for component in path.components() {
         match component {
@@ -432,7 +431,6 @@ fn resolve_components(resolved: &mut PathBuf, path: &Path, active: &mut HashSet<
             }
             Component::Normal(name) => {
                 resolved.push(name);
-                // A model path may point through a symlink before the model itself exists.
                 if active.len() < 40
                     && let Ok(target) = fs::read_link(&*resolved)
                     && !active.contains(resolved)

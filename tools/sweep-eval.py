@@ -41,7 +41,7 @@ def configurations(prompt):
     for key, values in [
         ("threads", [2, 3, 6, 8]),
         ("blank_penalty", [0.5, 1.0, 2.0]),
-        ("max_piece_seconds", [20, 30, 60]),
+        ("max_piece_seconds", [20, 30]),
         ("vad_threshold", [0.2, 0.4, 0.5]),
         ("vad_min_silence", [0.3, 0.6]),
     ]:
@@ -51,7 +51,7 @@ def configurations(prompt):
             ("vad-off", {"cut_silence": False}),
             ("denoise-on", {"noise_suppression": True}),
             ("vad-off-denoise-on", {"cut_silence": False, "noise_suppression": True}),
-            ("gain-on", {"normalize_gain": True}),
+            ("gain-off", {"normalize_gain": False}),
             ("vocabulary-greedy", {"prompt": prompt}),
             ("vocabulary-fuzzy", {"prompt": prompt, "fuzzy_vocabulary": True}),
             (
@@ -62,7 +62,6 @@ def configurations(prompt):
                     "confidence_filtering": True,
                 },
             ),
-            ("anomaly-filter-on", {"hallucination_filtering": True}),
             ("soft-speech-retry", {"soft_speech_retry": True}),
             ("numbers-on", {"format_numbers": True}),
         ]
@@ -84,7 +83,6 @@ def configurations(prompt):
 
 
 def keywords(records):
-    # Fixed public-reference terms; this is not a personalized jargon experiment.
     counts = Counter(
         word
         for row in records
@@ -165,11 +163,10 @@ def session_configurations(args, root):
     for asset in original.iterdir():
         if asset.is_file():
             (model / asset.name).symlink_to(asset)
-    for name in ("silero_vad.onnx", "gtcrn_simple.onnx"):
-        if (original.parent / name).is_file():
+    for name in ("silero_vad.onnx", "gtcrn_simple.onnx", "punct-en-int8"):
+        if (original.parent / name).exists():
             (root / name).symlink_to(original.parent / name)
     result = []
-    # Pinned sherpa session.cc supports these keys without a patched runtime.
     for name, entry in [
         ("ort-arena-off", "EnableCpuMemArena=0"),
         ("ort-pattern-off", "EnableMemPattern=0"),
@@ -273,7 +270,6 @@ def sanity(args, records, root):
             errors[label] += result["raw_scores"]["whisper"]["errors"]
             if label == "greedy":
                 words += result["raw_scores"]["whisper"]["reference_words"]
-            # Ground-truth words become prompts; retain only aggregate sanity results.
             (args.out / f"sanity-{index}-{label}.json").unlink()
     if words == 0:
         raise ValueError(

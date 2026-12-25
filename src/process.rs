@@ -89,7 +89,6 @@ impl Drop for ChildGroup {
 
 pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
-    // Only the parent ends of the pipes are changed to nonblocking mode.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
         return Err(io::Error::last_os_error());
@@ -99,7 +98,6 @@ pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
 
 pub(crate) fn poll(fds: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
     let milliseconds = timeout.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
-    // The slice owns the pollfd array for the duration of the system call.
     if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, milliseconds) } == -1 {
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
@@ -232,7 +230,6 @@ pub(crate) fn run_command_until(
     }
     let mut output = Vec::new();
     let mut errors = Vec::new();
-    // pidfd wakes when the leader exits, even after it has closed both pipes.
     let exit_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.child.id(), 0) };
     let exit_fd = (exit_fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(exit_fd as RawFd) });
     let mut exit_seen = false;

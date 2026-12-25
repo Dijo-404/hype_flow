@@ -24,7 +24,7 @@ anyhow = "1"
 async-channel = { version = "2", optional = true }
 bzip2 = "0.5"
 fancy-regex = "0.16"
-gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"], optional = true }
 gtk4-layer-shell = { version = "=0.8.1", optional = true }
 hound = "3.5"
 libc = "0.2"
@@ -36,7 +36,6 @@ sha2 = "0.10"
 signal-hook = { version = "0.3", optional = true }
 tar = "0.4"
 tempfile = "3"
-text-processing-rs = "0.2"
 toml = "0.9"
 unicode-casefold = "0.2"
 unicode-normalization = "0.1"

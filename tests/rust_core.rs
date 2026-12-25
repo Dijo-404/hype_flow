@@ -3,10 +3,24 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
 use hype_flow::{
+    backend::Transcription,
     cleanup,
     config::{self, Config},
     segments, vocabulary,
 };
+
+#[test]
+fn the_annotated_config_lists_the_defaults() {
+    let documented: toml::Table = toml::from_str(include_str!("../docs/config.toml")).unwrap();
+    let defaults = Config {
+        threads: 4,
+        ..Config::default()
+    };
+    let mut listed = toml::Table::try_from(&defaults).unwrap();
+    listed.retain(|key, _| !["model", "server", "feature_dim"].contains(&key));
+    assert!(documented.keys().eq(listed.keys()));
+    assert_eq!(Config::from_table(documented).unwrap(), defaults);
+}
 
 #[test]
 fn cleanup_matches_regression_fixtures() {
@@ -24,6 +38,66 @@ fn cleanup_matches_regression_fixtures() {
             "{:?}",
             case.input,
         );
+    }
+}
+
+#[test]
+fn joined_pieces_read_as_one_sentence() {
+    let piece = |text: &str| Transcription {
+        text: text.into(),
+        ..Default::default()
+    };
+    for (first, second, joined) in [
+        (
+            "with all the",
+            "All the meetings",
+            "with all the all the meetings",
+        ),
+        (
+            "nobody came up.",
+            "and at last",
+            "nobody came up and at last",
+        ),
+        (
+            "we meet on",
+            "Monday, so come",
+            "we meet on Monday, so come",
+        ),
+        (
+            "That is done.",
+            "The next one",
+            "That is done. The next one",
+        ),
+        ("wait...", "and then", "wait... and then"),
+        (
+            "We sell in the U.S.",
+            "and in Canada.",
+            "We sell in the U.S. and in Canada.",
+        ),
+    ] {
+        let mut text = piece(first);
+        text.append(piece(second));
+        assert_eq!(text.text, joined);
+    }
+    for (first, stop, second, joined) in [
+        ("we went home", '.', "The house", "we went home. The house"),
+        ("did it rain", '?', "My coat", "did it rain? My coat"),
+        (
+            "we went home",
+            '.',
+            "Full stop. So",
+            "we went home Full stop. So",
+        ),
+        ("", '.', "The house", "The house"),
+        ("we went home.", '.', "The house", "we went home. The house"),
+    ] {
+        let mut text = piece(first);
+        let second = Transcription {
+            stop: Some(stop),
+            ..piece(second)
+        };
+        text.append(second);
+        assert_eq!(text.text, joined);
     }
 }
 
@@ -159,7 +233,6 @@ fn config_paths_validation_and_backup_contract() {
         check_config_paths(&std::path::PathBuf::from(root));
         return;
     }
-    // Keep XDG overrides local to a child process while other tests run.
     let root = tempfile::tempdir().unwrap();
     let mut check = Command::new(std::env::current_exe().unwrap());
     check
@@ -246,6 +319,8 @@ fn check_config_paths(root: &std::path::Path) {
     let unified = Config::load().unwrap();
     assert!(unified.model.ends_with("/models/parakeet-unified-en-int8"));
     assert_eq!(unified.feature_dim, 128);
+    fs::write(&path, "max_piece_seconds = 60\n").unwrap();
+    assert_eq!(Config::load().unwrap().max_piece_seconds, 30);
     for (input, field) in [
         ("threads = true\n", "threads"),
         ("unknown = 1\n", "Unknown settings"),
@@ -255,11 +330,14 @@ fn check_config_paths(root: &std::path::Path) {
         ("fuzzy_tolerance = nan", "Near-miss tolerance"),
         ("unload_minutes = 7", "Unload"),
         ("unload_minutes = false", "unload_minutes"),
-        ("corrections = \"bad\"", "Correction line"),
+        (
+            "corrections = \"bad\"",
+            "Line 1 of your corrections is not complete",
+        ),
         ("model_variant = \"remote\"", "model_variant"),
         ("dictation_mode = \"always\"", "dictation_mode"),
         ("confidence_threshold = nan", "confidence_threshold"),
-        ("anomaly_threshold = inf", "anomaly_threshold"),
+        ("max_piece_seconds = 4", "max_piece_seconds"),
         ("feature_dim = 64", "feature_dim"),
         ("provider = \"cuda\"", "CPU provider"),
     ] {
@@ -270,7 +348,7 @@ fn check_config_paths(root: &std::path::Path) {
         );
     }
     let original = format!(
-        "model = \"{0}/models/ggml-large-v3.bin\"\nserver = \"{0}/backend/whisper-server-linux-x64-vulkan\"\ngpu = true\nprompt = \"Saved names\"\npaste = false\nboost_score = 2\n",
+        "model = \"{0}/models/ggml-large-v3.bin\"\nserver = \"{0}/backend/whisper-server-linux-x64-vulkan\"\ngpu = true\nhallucination_filtering = true\nanomaly_threshold = 3.0\nprompt = \"Saved names\"\npaste = false\nboost_score = 2\n",
         directory.display(),
     );
     fs::write(&path, &original).unwrap();
@@ -281,14 +359,19 @@ fn check_config_paths(root: &std::path::Path) {
     assert_eq!(values.boost_score, 2.0);
     assert!(!values.paste);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
-    assert!(Config::from_table(toml::from_str("gpu = false").unwrap()).is_ok());
+    assert!(
+        Config::from_table(toml::from_str("gpu = false\nanomaly_threshold = 3.0").unwrap()).is_ok()
+    );
 
     values.model = root.join("custom/model").display().to_string();
     values.server = root.join("custom/recognizer").display().to_string();
     values.prompt = "नमस्ते, \"niri\"\nproject".into();
     values.save().unwrap();
     assert_eq!(Config::load().unwrap(), values);
-    assert!(!fs::read_to_string(&path).unwrap().contains("gpu"));
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(
+        !saved.contains("gpu") && !saved.contains("anomaly") && !saved.contains("hallucination")
+    );
     assert_eq!(fs::read_to_string(&backup).unwrap(), original);
     for saved in [&path, &backup] {
         assert_eq!(

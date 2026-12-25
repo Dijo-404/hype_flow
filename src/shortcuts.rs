@@ -2,7 +2,7 @@ use crate::{
     config::{Config, config_dir},
     process::run_command,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use regex::Regex;
 use std::{
     collections::HashSet,
@@ -114,7 +114,7 @@ fn check_conflicts(
                 .any(|candidate| candidate.eq_ignore_ascii_case(&key))
         }) {
             bail!(
-                "{} is already bound in {}. Existing shortcuts were kept.",
+                "{} is already used in {}. Choose another shortcut and save again. Nothing was changed.",
                 &found[1],
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
@@ -133,7 +133,6 @@ fn bindings(launcher: &Path, keys: &[String; 2], hold: bool) -> Result<String> {
     let executable = serde_json::to_string(launcher)?;
     let quoted = format!("'{}'", launcher.replace('\'', "'\"'\"'"));
     let command = |action| -> Result<String> {
-        // The action reaches the running app without waiting for a new process to load.
         let script = format!(
             "gapplication action dev.hype.Flow {action} 2>/dev/null || exec {quoted} --{action}"
         );
@@ -143,7 +142,6 @@ fn bindings(launcher: &Path, keys: &[String; 2], hold: bool) -> Result<String> {
         ))
     };
     let dictate = if hold {
-        // Native press/release blocks are validated before touching saved binds.
         format!(
             "press {{ {}; }}; release {{ {}; }};",
             command("press")?,
@@ -180,6 +178,45 @@ pub fn save(values: &Config) -> Result<String> {
     install_with(Some(values))
 }
 
+fn niri_config() -> PathBuf {
+    env::var_os("NIRI_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config_dir().with_file_name("niri").join("config.kdl"))
+}
+
+pub fn on() -> Option<bool> {
+    named_in(&niri_config(), &mut HashSet::new())
+}
+
+fn named_in(path: &Path, visited: &mut HashSet<PathBuf>) -> Option<bool> {
+    if !visited.insert(path.canonicalize().ok()?) {
+        return Some(false);
+    }
+    let content = fs::read_to_string(path).ok()?;
+    let starts = |line: &str| {
+        let line = line.trim_start().to_lowercase();
+        !line.starts_with("//")
+            && (line.contains("hype-flow") || line.contains("dev.hype.flow"))
+            && (line.contains("toggle") || line.contains("press"))
+    };
+    if content.lines().any(starts) {
+        return Some(true);
+    }
+    let includes = content
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("include "))
+        .filter_map(|line| line.split('"').nth(1));
+    let mut found = Some(false);
+    for included in includes {
+        match named_in(&path.with_file_name(included), visited) {
+            Some(true) => return Some(true),
+            None => found = None,
+            Some(false) => {}
+        }
+    }
+    found
+}
+
 fn install_with(changes: Option<&Config>) -> Result<String> {
     let launcher = env::home_dir()
         .context("Could not find your home directory")?
@@ -188,9 +225,7 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         launcher.is_file(),
         "Install Hype Flow before enabling desktop shortcuts"
     );
-    let config = env::var_os("NIRI_CONFIG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config_dir().with_file_name("niri").join("config.kdl"));
+    let config = niri_config();
     let config = if config.is_absolute() {
         config
     } else {
@@ -201,12 +236,11 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         .context("Missing niri configuration directory")?;
     let lock = fs::File::open(parent).with_context(|| {
         format!(
-            "The speech model is installed, but {} was not found. Bind `hype-flow --toggle` and `hype-flow --cancel` in your compositor instead",
+            "Could not find your niri settings in {}. Bind `hype-flow --toggle` and `hype-flow --cancel` in your compositor instead",
             parent.display()
         )
     })?;
     lock.lock()?;
-    // Read saved shortcuts under the same lock so an older Configure request cannot overwrite a newer save.
     let saved;
     let values = if let Some(values) = changes {
         values
@@ -229,7 +263,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
     );
     let original = fs::read_to_string(&config)?;
     let include = format!("include {}", serde_json::to_string(path_string(&target)?)?);
-    let included = original.contains(&include);
+    let included = original
+        .lines()
+        .any(|line| line.trim_start().starts_with(&include));
     // Replacing a symlinked config would detach it from the user's dotfiles.
     ensure!(
         included || !fs::symlink_metadata(&config)?.file_type().is_symlink(),
@@ -245,10 +281,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
 
     let temporary = Builder::new().prefix(".hype-flow-").tempdir_in(parent)?;
     let generated = temporary.path().join("bindings.kdl");
-    fs::write(
-        &generated,
-        bindings(&launcher, &keys, values.dictation_mode == "hold")?,
-    )?;
+    let wanted = bindings(&launcher, &keys, values.dictation_mode == "hold")?;
+    let unchanged = included && current_bindings.as_ref() == Some(&wanted);
+    fs::write(&generated, wanted)?;
     let staged_include = format!(
         "include {}",
         serde_json::to_string(path_string(&generated)?)?
@@ -258,7 +293,6 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
     } else {
         format!("{original}\n{staged_include}\n")
     };
-    // Validate beside the real config so that relative includes resolve identically.
     let candidate = Builder::new()
         .prefix(".hype-flow-check-")
         .suffix(".kdl")
@@ -283,10 +317,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
             .nth(699)
             .map_or(0, |(offset, _)| offset);
         if values.dictation_mode == "hold" {
-            bail!(
-                "Push-to-talk requires niri with native press/release bindings. Existing shortcuts were kept. niri rejected the shortcut configuration: {}",
-                &diagnostic[first..]
-            );
+            return Err(anyhow!("niri rejected it: {}", &diagnostic[first..]).context(
+                "Your niri cannot do “Hold while speaking”. Choose “Press to start and stop” and save again.",
+            ));
         }
         bail!(
             "niri rejected the shortcut configuration: {}",
@@ -305,7 +338,7 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         fs::copy(&config, backup_copy.path())?;
         backup_copy.persist_noclobber(&backup)?;
     }
-    if current_bindings.is_some() {
+    if current_bindings.is_some() && !unchanged {
         let backup_copy = NamedTempFile::new_in(parent)?;
         fs::copy(&target, backup_copy.path())?;
         backup_copy
@@ -317,7 +350,9 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         fs::hard_link(&target, &previous)?;
     }
     if included {
-        fs::rename(generated, &target)?;
+        if !unchanged {
+            fs::rename(generated, &target)?;
+        }
     } else {
         let updated = temporary.path().join("config.kdl");
         fs::write(&updated, format!("{original}\n{include}\n"))?;
@@ -366,7 +401,6 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         }
         return Err(error).context("Could not save settings; previous shortcuts restored");
     }
-    // Every save replaces hype-flow.kdl, so prune its backups to the newest three, best effort.
     let mut stale: Vec<_> = fs::read_dir(parent)
         .into_iter()
         .flatten()
@@ -395,8 +429,8 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
         },
         match (included, current_bindings.is_some()) {
             (false, _) => " A backup of your niri config was saved.",
-            (true, true) => " A backup of your previous shortcuts was saved.",
-            (true, false) => "",
+            (true, true) if !unchanged => " A backup of your previous shortcuts was saved.",
+            (true, _) => "",
         }
     ))
 }
@@ -404,6 +438,41 @@ fn install_with(changes: Option<&Config>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bindings_in_included_files_count_as_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.kdl");
+        let on = |text: &str| {
+            fs::write(&config, text).unwrap();
+            named_in(&config, &mut HashSet::new())
+        };
+        let binds = "binds {\n Alt+Space { spawn \"hype-flow\" \"--toggle\"; }\n}\n";
+        fs::create_dir(folder.path().join("parts")).unwrap();
+        fs::write(
+            folder.path().join("parts/more.kdl"),
+            "include \"binds.kdl\"",
+        )
+        .unwrap();
+        fs::write(folder.path().join("parts/binds.kdl"), binds).unwrap();
+        assert_eq!(on(binds), Some(true));
+        for text in [
+            "// Alt+Space { spawn \"hype-flow\" \"--toggle\"; }",
+            "spawn-at-startup \"hype-flow\" \"--background\"",
+            "layer-rule { match namespace=\"^hype-flow$\"; }",
+        ] {
+            assert_eq!(on(text), Some(false), "{text}");
+        }
+        assert_eq!(on("binds {}\ninclude \"config.kdl\""), Some(false));
+        assert_eq!(on("include \"parts/more.kdl\""), Some(true));
+        assert_eq!(
+            on("  include optional=true \"parts/binds.kdl\""),
+            Some(true)
+        );
+        assert_eq!(on("include \"gone.kdl\""), None);
+        fs::remove_file(&config).unwrap();
+        assert_eq!(named_in(&config, &mut HashSet::new()), None);
+    }
 
     #[test]
     fn native_hold_binds_have_distinct_press_and_release_actions() {

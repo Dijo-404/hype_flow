@@ -4,8 +4,10 @@ pub mod cleanup;
 pub mod config;
 pub mod controller;
 pub mod feedback;
+mod grammar;
 pub mod hook;
 mod itn;
+pub mod learned;
 pub mod output;
 pub mod process;
 mod rebuild;
@@ -16,7 +18,6 @@ pub mod segments;
 pub mod service;
 pub mod setup;
 pub mod shortcuts;
-mod text_diff;
 pub mod text_processing;
 pub mod vocabulary;
 
