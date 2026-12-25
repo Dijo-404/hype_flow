@@ -1,26 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Hype Flow</title>
-  <defs>
-    <linearGradient id="bg" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#5f8ef2"/><stop offset="0.55" stop-color="#4176e6"/><stop offset="1" stop-color="#254fae"/>
-    </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.8"/><stop offset="0.6" stop-color="#ffffff"/>
-    </linearGradient>
-    <linearGradient id="caret" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c0d0ee"/>
-    </linearGradient>
-  </defs>
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sheen)"/>
-  <rect x="101" y="101" width="822" height="822" rx="185" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
-  <rect x="236" y="417.0" width="52" height="190" rx="26" fill="url(#ink)"/>
-  <rect x="324" y="322.0" width="52" height="380" rx="26" fill="url(#ink)"/>
-  <rect x="412" y="377.0" width="52" height="270" rx="26" fill="url(#ink)"/>
-  <rect x="500" y="442.0" width="52" height="140" rx="26" fill="url(#ink)"/>
-  <rect x="588" y="486" width="112" height="52" rx="26" fill="#ffffff"/>
-  <rect x="736" y="382" width="52" height="260" rx="26" fill="url(#caret)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#0f0f0f"/>
+  <rect x="103" y="103" width="818" height="818" rx="183" fill="none" stroke="#fff" stroke-opacity=".14" stroke-width="6"/>
+  <g fill="none" stroke="#fff" stroke-width="88" stroke-linecap="round">
+    <path d="M336 320V704"/>
+    <path d="M336 560C500 560 524 464 688 464" stroke-linecap="butt"/>
+    <path d="M688 320V704" stroke="#4176e6"/>
+  </g>
 </svg>
